@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      type="image/png"
+      href="/assets/proterp-mark-light.png"
+      media="(prefers-color-scheme: light)"
+    />
+    <link
+      rel="icon"
+      type="image/png"
+      href="/assets/proterp-mark-dark.png"
+      media="(prefers-color-scheme: dark)"
+    />
+    <link rel="icon" type="image/png" href="/assets/proterp-mark-dark.png" />
+    <title>Pro Terp — Traductor Simultáneo EN ↔ ES</title>
+    <meta
+      name="description"
+      content="Traductor simultáneo minimalista de pantalla y micrófono en tiempo real entre inglés y español con columnas paralelas y glosario técnico."
+    />
+    <meta property="og:title" content="Pro Terp — Traductor Simultáneo EN ↔ ES" />
+    <meta
+      property="og:description"
+      content="Traductor simultáneo minimalista de pantalla y micrófono en tiempo real entre inglés y español con columnas paralelas y glosario técnico."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('vozparalela:theme');
+          var darkThemes = { dark: 1, spotify: 1, gamer: 1, ocean: 1 };
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if ((saved && darkThemes[saved]) || (!saved && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FAFAFA] text-[#18181B] dark:bg-[#0B0D10] dark:text-[#F4F4F5] antialiased selection:bg-blue-600/15 selection:text-blue-700 dark:selection:bg-blue-400/20 dark:selection:text-blue-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

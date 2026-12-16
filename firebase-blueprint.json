@@ -1,0 +1,217 @@
+{
+  "entities": {
+    "AdminRegistry": {
+      "title": "AdminRegistry",
+      "description": "Verified administrator record for RBAC validation in Firestore rules.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified email address of the administrator"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the admin record was created"
+        }
+      },
+      "required": ["email", "ownerUid", "createdAt"]
+    },
+    "ManagedAccount": {
+      "title": "ManagedAccount",
+      "description": "Administrator-managed application account with hashed credentials and feature permissions.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "Unique login username (e.g., LUCAS, MARCO)"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user"],
+          "description": "Access role determining administrative privileges"
+        },
+        "canUsePractice": {
+          "type": "boolean",
+          "description": "Whether the account is allowed to use Practice Mode"
+        },
+        "canChangeAsrEngine": {
+          "type": "boolean",
+          "description": "Whether the account is allowed to change the transcription engine"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the account is active and allowed to sign in"
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 256,
+          "description": "Salted scrypt password hash (never plaintext)"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator owning this managed account"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was last updated"
+        }
+      },
+      "required": [
+        "username",
+        "role",
+        "canUsePractice",
+        "canChangeAsrEngine",
+        "active",
+        "passwordHash",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserDailyUsage": {
+      "title": "UserDailyUsage",
+      "description": "Per-account daily usage metrics synced by the administrator for cross-device persistence.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the parent ManagedAccount"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "Username associated with these daily metrics"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Local date key in YYYY-MM-DD format"
+        },
+        "appSeconds": {
+          "type": "number",
+          "description": "Active seconds spent in the application"
+        },
+        "screenSeconds": {
+          "type": "number",
+          "description": "Seconds listening to screen audio"
+        },
+        "micSeconds": {
+          "type": "number",
+          "description": "Seconds listening to microphone audio"
+        },
+        "translatedWords": {
+          "type": "number",
+          "description": "Number of successfully translated words"
+        },
+        "untranslatedWords": {
+          "type": "number",
+          "description": "Number of untranslated or failed words"
+        },
+        "segmentsCount": {
+          "type": "number",
+          "description": "Total finalized transcript segments"
+        },
+        "screenWords": {
+          "type": "number",
+          "description": "Words captured from screen audio"
+        },
+        "micWords": {
+          "type": "number",
+          "description": "Words captured from microphone audio"
+        },
+        "langEn": {
+          "type": "number",
+          "description": "Words detected in English"
+        },
+        "langPt": {
+          "type": "number",
+          "description": "Words detected in Portuguese"
+        },
+        "langEs": {
+          "type": "number",
+          "description": "Words detected in Spanish"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator owning this usage record"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest sync"
+        }
+      },
+      "required": [
+        "accountId",
+        "username",
+        "date",
+        "appSeconds",
+        "screenSeconds",
+        "micSeconds",
+        "translatedWords",
+        "untranslatedWords",
+        "segmentsCount",
+        "screenWords",
+        "micWords",
+        "langEn",
+        "langPt",
+        "langEs",
+        "ownerUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminRegistry"
+      },
+      "description": "Verified administrator registry documents keyed by Firebase Auth UID."
+    },
+    "/managedAccounts/{accountId}": {
+      "schema": {
+        "$ref": "#/entities/ManagedAccount"
+      },
+      "description": "Admin-managed user accounts containing roles, permissions, and salted password hashes."
+    },
+    "/managedAccounts/{accountId}/dailyUsage/{dateKey}": {
+      "schema": {
+        "$ref": "#/entities/UserDailyUsage"
+      },
+      "description": "Daily usage metrics subcollection belonging to a managed account."
+    }
+  }
+}

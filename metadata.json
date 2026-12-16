@@ -1,0 +1,6 @@
+{
+  "name": "VozParalela",
+  "description": "Traductor simultáneo minimalista de pantalla y micrófono en tiempo real entre inglés y español con columnas paralelas y glosario técnico.",
+  "requestFramePermissions": ["microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

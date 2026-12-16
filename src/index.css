@@ -1,0 +1,231 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Semantic theme variables (Light default) */
+:root,
+[data-theme="light"] {
+  --app-bg: #FAFAFA;
+  --app-bg-glass: rgba(250, 250, 250, 0.94);
+  --app-surface: #FFFFFF;
+  --app-surface-alt: #F4F4F5;
+  --app-surface-hover: #ECECEE;
+  --app-border: #E4E4E7;
+  --app-border-strong: #D4D4D8;
+  --app-veil: rgba(250, 250, 250, 0.45);
+  --chart-primary: #1D4ED8;
+  --chart-secondary: #10B981;
+  --chart-tertiary: #6366F1;
+  --chart-warn: #F59E0B;
+  --chart-track: #E4E4E7;
+}
+
+/* Studio Dark */
+[data-theme="dark"] {
+  --app-bg: #0B0D10;
+  --app-bg-glass: rgba(11, 13, 16, 0.94);
+  --app-surface: #13161B;
+  --app-surface-alt: #0B0D10;
+  --app-surface-hover: #1A1E26;
+  --app-border: #23272F;
+  --app-border-strong: #2E3440;
+  --app-veil: rgba(11, 13, 16, 0.5);
+  --chart-primary: #3B82F6;
+  --chart-secondary: #34D399;
+  --chart-tertiary: #818CF8;
+  --chart-warn: #FBBF24;
+  --chart-track: #23272F;
+}
+
+/* Spotify Theme: Deep Charcoal & Vibrant Spotify Green */
+[data-theme="spotify"] {
+  --app-bg: #121212;
+  --app-bg-glass: rgba(18, 18, 18, 0.95);
+  --app-surface: #181818;
+  --app-surface-alt: #212121;
+  --app-surface-hover: #282828;
+  --app-border: #2A2A2A;
+  --app-border-strong: #3E3E3E;
+  --app-veil: rgba(18, 18, 18, 0.54);
+  --chart-primary: #1DB954;
+  --chart-secondary: #1ED760;
+  --chart-tertiary: #A7F3D0;
+  --chart-warn: #F59E0B;
+  --chart-track: #2A2A2A;
+
+  /* Tailwind v4 accent palette remap (WCAG AA on buttons & dark text) */
+  --color-blue-50: #ECFDF3;
+  --color-blue-100: #D1FAE5;
+  --color-blue-200: #A7F3D0;
+  --color-blue-300: #6EE7B7;
+  --color-blue-400: #1ED760;
+  --color-blue-500: #1DB954;
+  --color-blue-600: #15803D;
+  --color-blue-700: #166534;
+  --color-blue-800: #14532D;
+  --color-blue-900: #0D331E;
+  --color-blue-950: #072213;
+}
+
+/* Rosado Theme: Editorial Soft Blush & Deep Rose */
+[data-theme="rose"] {
+  --app-bg: #FFF5F8;
+  --app-bg-glass: rgba(255, 245, 248, 0.95);
+  --app-surface: #FFFFFF;
+  --app-surface-alt: #FDE7F0;
+  --app-surface-hover: #FAD5E5;
+  --app-border: #F5C2D7;
+  --app-border-strong: #EC9CBE;
+  --app-veil: rgba(255, 245, 248, 0.5);
+  --chart-primary: #DB2777;
+  --chart-secondary: #EC4899;
+  --chart-tertiary: #9333EA;
+  --chart-warn: #D97706;
+  --chart-track: #F8D3E3;
+
+  --color-blue-50: #FDF2F8;
+  --color-blue-100: #FCE7F3;
+  --color-blue-200: #FBCFE8;
+  --color-blue-300: #F9A8D4;
+  --color-blue-400: #F472B6;
+  --color-blue-500: #EC4899;
+  --color-blue-600: #DB2777;
+  --color-blue-700: #BE185D;
+  --color-blue-800: #9D174D;
+  --color-blue-900: #831843;
+  --color-blue-950: #500724;
+}
+
+/* Gamer Theme: Obsidian Night + Neon Violet & Cyber Cyan */
+[data-theme="gamer"] {
+  --app-bg: #090B14;
+  --app-bg-glass: rgba(9, 11, 20, 0.95);
+  --app-surface: #111526;
+  --app-surface-alt: #0C1020;
+  --app-surface-hover: #1A213A;
+  --app-border: #252E4D;
+  --app-border-strong: #374573;
+  --app-veil: rgba(9, 11, 20, 0.54);
+  --chart-primary: #8B5CF6;
+  --chart-secondary: #00F5D4;
+  --chart-tertiary: #F43F5E;
+  --chart-warn: #FACC15;
+  --chart-track: #222B47;
+
+  --color-blue-50: #F5F3FF;
+  --color-blue-100: #EDE9FE;
+  --color-blue-200: #DDD6FE;
+  --color-blue-300: #67E8F9;
+  --color-blue-400: #00F5D4;
+  --color-blue-500: #8B5CF6;
+  --color-blue-600: #7C3AED;
+  --color-blue-700: #6D28D9;
+  --color-blue-800: #5B21B6;
+  --color-blue-900: #2E1065;
+  --color-blue-950: #1A0E38;
+}
+
+/* Ocean Theme: Deep Midnight Marine & Cyan */
+[data-theme="ocean"] {
+  --app-bg: #071320;
+  --app-bg-glass: rgba(7, 19, 32, 0.95);
+  --app-surface: #0D1E31;
+  --app-surface-alt: #091726;
+  --app-surface-hover: #142D47;
+  --app-border: #1C3754;
+  --app-border-strong: #2A4F75;
+  --app-veil: rgba(7, 19, 32, 0.52);
+  --chart-primary: #0EA5E9;
+  --chart-secondary: #2DD4BF;
+  --chart-tertiary: #60A5FA;
+  --chart-warn: #FBBF24;
+  --chart-track: #18324D;
+
+  --color-blue-50: #F0F9FF;
+  --color-blue-100: #E0F2FE;
+  --color-blue-200: #BAE6FD;
+  --color-blue-300: #7DD3FC;
+  --color-blue-400: #38BDF8;
+  --color-blue-500: #0EA5E9;
+  --color-blue-600: #0284C7;
+  --color-blue-700: #0369A1;
+  --color-blue-800: #075985;
+  --color-blue-900: #0C4A6E;
+  --color-blue-950: #082F49;
+}
+
+/* Sunset Theme: Warm Editorial Cream & Terracotta Amber */
+[data-theme="sunset"] {
+  --app-bg: #FFFBF5;
+  --app-bg-glass: rgba(255, 251, 245, 0.95);
+  --app-surface: #FFFFFF;
+  --app-surface-alt: #FBF0E1;
+  --app-surface-hover: #F5E3CC;
+  --app-border: #EED5B7;
+  --app-border-strong: #DFBA90;
+  --app-veil: rgba(255, 251, 245, 0.5);
+  --chart-primary: #EA580C;
+  --chart-secondary: #0D9488;
+  --chart-tertiary: #D97706;
+  --chart-warn: #E11D48;
+  --chart-track: #F2DEC6;
+
+  --color-blue-50: #FFF7ED;
+  --color-blue-100: #FFEDD5;
+  --color-blue-200: #FED7AA;
+  --color-blue-300: #FDBA74;
+  --color-blue-400: #FB923C;
+  --color-blue-500: #F97316;
+  --color-blue-600: #EA580C;
+  --color-blue-700: #C2410C;
+  --color-blue-800: #9A3412;
+  --color-blue-900: #7C2D12;
+  --color-blue-950: #431407;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: var(--app-bg);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+}
+
+/* Minimal hairline scrollbar for long transcripts */
+.transcript-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.transcript-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.transcript-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(113, 113, 122, 0.22);
+  border-radius: 3px;
+}
+
+.transcript-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(113, 113, 122, 0.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
