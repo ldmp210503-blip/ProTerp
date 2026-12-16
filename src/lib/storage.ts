@@ -1,9 +1,12 @@
+import { normalizeLanguagePair } from './languagePairs';
 import type {
+  AppLocale,
   ColumnOrder,
   DailyUsageReport,
   DisplayMode,
   GlossaryTerm,
   LanguagePair,
+  LayoutMode,
   PracticeScenario,
   ThemeMode,
   TranscriptionEngine,
@@ -13,9 +16,12 @@ import type {
 import { VALID_THEME_IDS } from './themes';
 
 const THEME_KEY = 'vozparalela:theme';
+const APP_LOCALE_KEY = 'vozparalela:appLocale';
 const GLOSSARY_KEY = 'vozparalela:glossary';
 const COLUMN_ORDER_KEY = 'vozparalela:columnOrder';
 const DISPLAY_MODE_KEY = 'vozparalela:displayMode';
+const LAYOUT_MODE_KEY = 'vozparalela:layoutMode';
+const HIDE_PRACTICE_PRESETS_KEY = 'vozparalela:hidePracticePresets';
 const LANGUAGE_PAIR_KEY = 'vozparalela:languagePair';
 const FONT_SIZE_KEY = 'vozparalela:fontSize';
 const FOCUS_BLUR_KEY = 'vozparalela:focusBlur';
@@ -183,11 +189,47 @@ export function saveDisplayMode(mode: DisplayMode): void {
   }
 }
 
+export function loadLayoutMode(): LayoutMode {
+  try {
+    const saved = localStorage.getItem(LAYOUT_MODE_KEY);
+    if (saved === 'dual-language' || saved === 'original-translation') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'dual-language';
+}
+
+export function saveLayoutMode(mode: LayoutMode): void {
+  try {
+    localStorage.setItem(LAYOUT_MODE_KEY, mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadHidePracticePresets(): boolean {
+  try {
+    return localStorage.getItem(HIDE_PRACTICE_PRESETS_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveHidePracticePresets(hidden: boolean): void {
+  try {
+    localStorage.setItem(HIDE_PRACTICE_PRESETS_KEY, String(hidden));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadLanguagePair(): LanguagePair {
   try {
     const saved = localStorage.getItem(LANGUAGE_PAIR_KEY);
-    if (saved === 'en-es' || saved === 'pt-es') {
-      return saved;
+    if (saved) {
+      return normalizeLanguagePair(saved);
     }
   } catch {
     // Ignore storage errors
@@ -198,6 +240,26 @@ export function loadLanguagePair(): LanguagePair {
 export function saveLanguagePair(pair: LanguagePair): void {
   try {
     localStorage.setItem(LANGUAGE_PAIR_KEY, pair);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadAppLocale(): AppLocale {
+  try {
+    const saved = localStorage.getItem(APP_LOCALE_KEY);
+    if (saved === 'es' || saved === 'en' || saved === 'pt' || saved === 'it') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'es';
+}
+
+export function saveAppLocale(locale: AppLocale): void {
+  try {
+    localStorage.setItem(APP_LOCALE_KEY, locale);
   } catch {
     // Ignore storage errors
   }
@@ -284,7 +346,7 @@ export function loadTranscriptionEngine(): TranscriptionEngine {
   } catch {
     // Ignore storage errors
   }
-  return 'gemini-live-asr';
+  return 'gemini-precision-asr';
 }
 
 export function saveTranscriptionEngine(engine: TranscriptionEngine): void {
@@ -448,6 +510,7 @@ export function loadDailyReports(userId?: string | null): Record<string, DailyUs
           en: num(item.langWords?.en),
           pt: num(item.langWords?.pt),
           es: num(item.langWords?.es),
+          it: num(item.langWords?.it),
         },
         hourlySeconds: normalizeHourlyArray(item.hourlySeconds),
         hourlyWords: normalizeHourlyArray(item.hourlyWords),

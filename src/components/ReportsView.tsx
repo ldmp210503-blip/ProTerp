@@ -12,6 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { createEmptyDailyReport } from '../lib/storage';
+import { useI18n } from '../lib/i18n';
 import { getLocalDateKey } from '../hooks/useUsageReports';
 import type { DailyUsageReport } from '../types';
 
@@ -238,6 +239,7 @@ export function ReportsView({
   onResetAll,
   onGoToTranslator,
 }: ReportsViewProps) {
+  const { t, langName } = useI18n();
   const [range, setRange] = useState<ReportRange>('daily');
   const [chartMetric, setChartMetric] = useState<ChartMetric>('words');
   const [inspectedDate, setInspectedDate] = useState<string | null>(null);
@@ -291,6 +293,7 @@ export function ReportsView({
     let en = 0;
     let pt = 0;
     let es = 0;
+    let it = 0;
     let activeDays = 0;
 
     for (const day of rangeReports) {
@@ -305,6 +308,7 @@ export function ReportsView({
       en += day.langWords.en;
       pt += day.langWords.pt;
       es += day.langWords.es;
+      it += day.langWords.it ?? 0;
 
       if (
         day.appSeconds > 0 ||
@@ -356,7 +360,7 @@ export function ReportsView({
       segmentsCount,
       screenWords,
       micWords,
-      langWords: { en, pt, es },
+      langWords: { en, pt, es, it },
       hourlySeconds,
       hourlyWords,
       activeDays,
@@ -473,25 +477,32 @@ export function ReportsView({
     },
   ];
 
-  const langTotal = totals.langWords.en + totals.langWords.es + totals.langWords.pt;
+  const langTotal =
+    totals.langWords.en + totals.langWords.es + totals.langWords.pt + totals.langWords.it;
   const langRows = [
     {
       id: 'en',
-      label: 'Inglés (EN)',
+      label: `${langName('en')} (EN)`,
       value: totals.langWords.en,
       color: 'var(--chart-primary)',
     },
     {
       id: 'es',
-      label: 'Español (ES)',
+      label: `${langName('es')} (ES)`,
       value: totals.langWords.es,
       color: 'var(--chart-secondary)',
     },
     {
       id: 'pt',
-      label: 'Portugués (PT)',
+      label: `${langName('pt')} (PT)`,
       value: totals.langWords.pt,
       color: 'var(--chart-tertiary)',
+    },
+    {
+      id: 'it',
+      label: `${langName('it')} (IT)`,
+      value: totals.langWords.it,
+      color: '#8b5cf6',
     },
   ];
 
@@ -513,6 +524,7 @@ export function ReportsView({
       'Palabras EN',
       'Palabras ES',
       'Palabras PT',
+      'Palabras IT',
     ];
     const lines = [header.join(',')];
     for (const row of tableRows) {
@@ -531,6 +543,7 @@ export function ReportsView({
           row.langWords.en,
           row.langWords.es,
           row.langWords.pt,
+          row.langWords.it ?? 0,
         ].join(',')
       );
     }
@@ -553,19 +566,19 @@ export function ReportsView({
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-                Reportes de uso
+                {t('reports.title')}
               </h1>
               {(isScreenListening || isMicListening) && (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                   <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
-                  Registrando en vivo
+                  {t('reports.recordingLive')}
                 </span>
               )}
             </div>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
               {inspectedDate
-                ? `Detalle del día ${formatLongDate(inspectedDate, todayKey)}`
-                : 'Tiempo de uso, escucha de pantalla, micrófono y palabras traducidas.'}
+                ? `${formatLongDate(inspectedDate, todayKey)}`
+                : t('reports.subtitle')}
             </p>
           </div>
 
@@ -579,21 +592,21 @@ export function ReportsView({
                 }}
                 className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-blue-500/40 bg-blue-50/70 px-3 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100/80 dark:bg-blue-950/40 dark:text-blue-300"
               >
-                <span>Volver al rango</span>
+                <span>←</span>
               </button>
             )}
 
             {/* Range Segmented Control: Diario · Semanal · Mensual */}
             <div
               role="group"
-              aria-label="Periodo del reporte"
+              aria-label={t('reports.title')}
               className="inline-flex items-center rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] p-0.5"
             >
               {(
                 [
-                  { id: 'daily', label: 'Diario' },
-                  { id: 'weekly', label: 'Semanal' },
-                  { id: 'monthly', label: 'Mensual' },
+                  { id: 'daily', label: t('reports.daily') },
+                  { id: 'weekly', label: t('reports.weekly') },
+                  { id: 'monthly', label: t('reports.monthly') },
                 ] as const
               ).map((opt) => {
                 const isActive = !inspectedDate && range === opt.id;
@@ -625,12 +638,12 @@ export function ReportsView({
               className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-[var(--app-border-strong)] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-200 dark:hover:text-white"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Exportar CSV</span>
+              <span>{t('reports.exportCsv')}</span>
             </button>
 
             {confirmReset ? (
               <div className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs dark:border-red-900/60 dark:bg-red-950/40">
-                <span className="font-medium text-red-700 dark:text-red-300">¿Borrar historial?</span>
+                <span className="font-medium text-red-700 dark:text-red-300">{t('reports.reset')}?</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -640,25 +653,25 @@ export function ReportsView({
                   }}
                   className="rounded bg-red-600 px-2 py-0.5 font-semibold text-white hover:bg-red-700"
                 >
-                  Sí
+                  {t('settings.yes')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
                   className="rounded px-1.5 py-0.5 text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
                 >
-                  No
+                  {t('settings.no')}
                 </button>
               </div>
             ) : (
               <button
                 type="button"
                 onClick={() => setConfirmReset(true)}
-                title="Reiniciar reportes acumulados"
+                title={t('reports.reset')}
                 className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:border-red-300 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:text-zinc-400 dark:hover:border-red-900/60 dark:hover:text-red-400"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Reiniciar</span>
+                <span className="hidden sm:inline">{t('reports.reset')}</span>
               </button>
             )}
           </div>
@@ -674,10 +687,10 @@ export function ReportsView({
               />
               <div>
                 <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                  Aún no hay sesiones de audio registradas en este periodo
+                  {t('reports.title')}
                 </p>
                 <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                  El tiempo en la app ya se está contabilizando. Activa Pantalla o Micrófono en el Traductor para llenar las donas y gráficos diarios automáticamente.
+                  {t('reports.subtitle')}
                 </p>
               </div>
             </div>
@@ -686,7 +699,7 @@ export function ReportsView({
               onClick={onGoToTranslator}
               className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
             >
-              <span>Ir al traductor</span>
+              <span>{t('reports.goToTranslator')}</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
@@ -996,12 +1009,12 @@ export function ReportsView({
             <div>
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-                  Idiomas detectados
+                  {t('reports.detectedLanguages')}
                 </h2>
                 <Languages className="h-4 w-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
               </div>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Volumen de palabras captadas por idioma
+                {t('reports.wordsByLanguage')}
               </p>
 
               <div className="mt-4 space-y-3">
@@ -1107,7 +1120,7 @@ export function ReportsView({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--app-border)] px-5 py-3.5">
             <div>
               <h2 className="font-display text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-                Registro diario
+                {t('reports.dailyLog')}
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Haz clic en cualquier día para inspeccionar su distribución por hora y donas.

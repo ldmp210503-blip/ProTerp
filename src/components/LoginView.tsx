@@ -1,13 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, KeyRound, Loader2, User } from 'lucide-react';
-import type { AppUser, AuthStatus } from '../types';
+import { Eye, EyeOff, Globe, KeyRound, Loader2, User } from 'lucide-react';
+import { APP_LOCALE_OPTIONS, useI18n } from '../lib/i18n';
+import type { AppLocale, AppUser, AuthStatus, GlobalEngineSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
 
 interface LoginViewProps {
-  onAuthenticated: (token: string, user: AppUser) => void;
+  onAuthenticated: (token: string, user: AppUser, globalEngines?: GlobalEngineSettings) => void;
 }
 
 export function LoginView({ onAuthenticated }: LoginViewProps) {
+  const { locale, setLocale, t } = useI18n();
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
 
@@ -60,7 +62,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
     e.preventDefault();
     setError(null);
     if (!username.trim() || !password) {
-      setError('Ingresa tu nombre de usuario y contraseña.');
+      setError(t('login.missingCredentials'));
       return;
     }
 
@@ -77,15 +79,16 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
       const data = (await res.json().catch(() => ({}))) as {
         token?: string;
         user?: AppUser;
+        globalEngines?: GlobalEngineSettings;
         error?: string;
       };
       if (!res.ok || !data.token || !data.user) {
-        setError(data.error || 'Usuario o contraseña incorrectos.');
+        setError(data.error || t('login.invalidCredentials'));
         return;
       }
-      onAuthenticated(data.token, data.user);
+      onAuthenticated(data.token, data.user, data.globalEngines);
     } catch {
-      setError('No se pudo conectar con el servidor. Intenta de nuevo.');
+      setError(t('login.connectionError'));
     } finally {
       setSubmitting(false);
     }
@@ -116,13 +119,14 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
       const data = (await res.json().catch(() => ({}))) as {
         token?: string;
         user?: AppUser;
+        globalEngines?: GlobalEngineSettings;
         error?: string;
       };
       if (!res.ok || !data.token || !data.user) {
         setError(data.error || 'No se pudo completar la configuración inicial.');
         return;
       }
-      onAuthenticated(data.token, data.user);
+      onAuthenticated(data.token, data.user, data.globalEngines);
     } catch {
       setError('No se pudo conectar con el servidor. Intenta de nuevo.');
     } finally {
@@ -133,19 +137,38 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center bg-[var(--app-bg)] px-4 py-10 text-zinc-900 dark:text-zinc-100">
       <div className="w-full max-w-[430px] rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-6 shadow-sm sm:p-8">
+        <div className="mb-3 flex justify-end">
+          <label className="inline-flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+            <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="sr-only">{t('login.appLanguage')}</span>
+            <select
+              aria-label={t('login.appLanguage')}
+              value={locale}
+              onChange={(e) => setLocale(e.target.value as AppLocale)}
+              className="rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs font-medium text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-200"
+            >
+              {APP_LOCALE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
         <div className="mb-7 flex flex-col items-center text-center">
           <BrandLogo variant="full" className="h-28 w-auto" alt="ProTerp — Interpreter Assistant" />
           <p className="mt-3 text-xs font-medium text-zinc-500 dark:text-zinc-400">
             {status?.bootstrapRequired
-              ? 'Activación inicial de cuentas'
-              : 'Acceso privado por cuenta'}
+              ? t('login.bootstrapTitle')
+              : t('login.privateAccess')}
           </p>
         </div>
 
         {loadingStatus ? (
           <div className="flex items-center justify-center py-12 text-xs text-zinc-500 dark:text-zinc-400">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-            <span>Verificando acceso…</span>
+            <span>{t('login.verifyingAccess')}</span>
           </div>
         ) : status?.bootstrapRequired ? (
           <form onSubmit={handleBootstrap} className="space-y-4">
@@ -256,7 +279,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
                 htmlFor="login-username"
                 className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                Nombre de usuario
+                {t('login.username')}
               </label>
               <div className="relative mt-1.5">
                 <User
@@ -268,7 +291,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Ej. Lucas"
+                  placeholder={t('login.usernamePlaceholder')}
                   autoComplete="username"
                   autoFocus
                   required
@@ -282,7 +305,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
                 htmlFor="login-password"
                 className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                Contraseña
+                {t('login.password')}
               </label>
               <div className="relative mt-1.5">
                 <KeyRound
@@ -294,7 +317,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Ingresa tu contraseña"
+                  placeholder={t('login.passwordPlaceholder')}
                   autoComplete="current-password"
                   required
                   className="min-h-[42px] w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] pl-9 pr-10 text-sm text-zinc-950 placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-white"
@@ -302,7 +325,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                 >
                   {showPassword ? (
@@ -331,15 +354,15 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
               {submitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  <span>Verificando…</span>
+                  <span>{t('login.verifying')}</span>
                 </>
               ) : (
-                <span>Iniciar sesión</span>
+                <span>{t('login.signIn')}</span>
               )}
             </button>
 
             <p className="pt-1 text-center text-[11px] text-zinc-400 dark:text-zinc-500">
-              Las cuentas y permisos son administrados únicamente por el administrador.
+              {t('login.adminManagedNote')}
             </p>
           </form>
         )}

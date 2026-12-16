@@ -3,9 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
+  AccountNotification,
   AdminUserSummary,
   AppUser,
   DailyUsageReport,
+  GlobalEngineSettings,
+  TranscriptionEngine,
+  TranslationEngine,
   UserRole,
 } from '../src/types.ts';
 
@@ -17,11 +21,16 @@ const STORE_PATH = path.resolve(DATA_DIR, 'accounts-store.json');
 export interface StoredAccountRecord {
   id: string;
   username: string;
+  displayName?: string;
+  avatarDataUrl?: string;
   role: UserRole;
   canUsePractice: boolean;
   canChangeAsrEngine: boolean;
+  canChangeTranslationEngine: boolean;
+  canUseOriginalTranslationMode: boolean;
   active: boolean;
   passwordHash: string;
+  notifications?: AccountNotification[];
   createdAt: string;
   updatedAt: string;
 }
@@ -30,10 +39,14 @@ interface AccountsStoreFile {
   version: 1;
   accounts: Record<string, StoredAccountRecord>;
   usageByAccount: Record<string, Record<string, DailyUsageReport>>;
+  globalEngines?: GlobalEngineSettings;
 }
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{2,32}$/;
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const AVATAR_DATA_URL_PATTERN = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_AVATAR_DATA_URL_LENGTH = 220_000;
+const MAX_NOTIFICATIONS_PER_USER = 20;
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Ephemeral in-memory signing key fallback if SESSION_SECRET is unset
@@ -129,6 +142,43 @@ function getConfiguredAdminPassword(): string {
   return process.env.ADMIN_PASSWORD?.trim() || '';
 }
 
+const VALID_TRANSLATION_ENGINES = new Set<TranslationEngine>([
+  'google-translate',
+  'google-gtx',
+  'gemini-lite',
+  'gemini-flash',
+  'mymemory',
+  'krisp',
+]);
+
+const VALID_TRANSCRIPTION_ENGINES = new Set<TranscriptionEngine>([
+  'gemini-live-asr',
+  'gemini-precision-asr',
+  'gemini-live-translate',
+  'browser-speech',
+]);
+
+function sanitizeGlobalEngines(
+  raw: Partial<GlobalEngineSettings> | undefined,
+  fallbackAdmin: string
+): GlobalEngineSettings {
+  const now = new Date().toISOString();
+  const translationEngine: TranslationEngine =
+    raw?.translationEngine && VALID_TRANSLATION_ENGINES.has(raw.translationEngine)
+      ? raw.translationEngine
+      : 'google-translate';
+  const transcriptionEngine: TranscriptionEngine =
+    raw?.transcriptionEngine && VALID_TRANSCRIPTION_ENGINES.has(raw.transcriptionEngine)
+      ? raw.transcriptionEngine
+      : 'gemini-precision-asr';
+  return {
+    translationEngine,
+    transcriptionEngine,
+    updatedAt: typeof raw?.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+    updatedBy: typeof raw?.updatedBy === 'string' && raw.updatedBy ? raw.updatedBy : fallbackAdmin,
+  };
+}
+
 function createInitialStore(): AccountsStoreFile {
   const now = new Date().toISOString();
   const adminUsername = getConfiguredAdminUsername();
@@ -143,6 +193,8 @@ function createInitialStore(): AccountsStoreFile {
         role: 'admin',
         canUsePractice: true,
         canChangeAsrEngine: true,
+        canChangeTranslationEngine: true,
+        canUseOriginalTranslationMode: true,
         active: true,
         passwordHash: '',
         createdAt: now,
@@ -154,6 +206,8 @@ function createInitialStore(): AccountsStoreFile {
         role: 'user',
         canUsePractice: false,
         canChangeAsrEngine: false,
+        canChangeTranslationEngine: false,
+        canUseOriginalTranslationMode: false,
         active: true,
         passwordHash: '',
         createdAt: now,
@@ -161,6 +215,7 @@ function createInitialStore(): AccountsStoreFile {
       },
     },
     usageByAccount: {},
+    globalEngines: sanitizeGlobalEngines(undefined, adminUsername),
   };
 }
 
@@ -170,17 +225,33 @@ function loadStoreFromDisk(): AccountsStoreFile {
       const raw = fs.readFileSync(STORE_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Partial<AccountsStoreFile>;
       if (parsed && typeof parsed === 'object' && parsed.accounts && typeof parsed.accounts === 'object') {
-        const store: AccountsStoreFile = {
-          version: 1,
-          accounts: parsed.accounts,
-          usageByAccount: parsed.usageByAccount && typeof parsed.usageByAccount === 'object'
-            ? parsed.usageByAccount
-            : {},
-        };
-        // Ensure admin & seeded MARCO exist
         const adminUsername = getConfiguredAdminUsername();
         const adminId = normalizeAccountId(adminUsername);
         const now = new Date().toISOString();
+        // Backfill missing canChangeTranslationEngine on existing persisted accounts
+        const normalizedAccounts: Record<string, StoredAccountRecord> = {};
+        for (const [id, acc] of Object.entries(parsed.accounts)) {
+          if (!acc || typeof acc !== 'object') continue;
+          normalizedAccounts[id] = {
+            ...acc,
+            canUsePractice: acc.role === 'admin' ? true : Boolean(acc.canUsePractice),
+            canChangeAsrEngine: acc.role === 'admin' ? true : Boolean(acc.canChangeAsrEngine),
+            canChangeTranslationEngine:
+              acc.role === 'admin' ? true : Boolean(acc.canChangeTranslationEngine),
+            canUseOriginalTranslationMode:
+              acc.role === 'admin' ? true : Boolean(acc.canUseOriginalTranslationMode),
+          };
+        }
+
+        const store: AccountsStoreFile = {
+          version: 1,
+          accounts: normalizedAccounts,
+          usageByAccount: parsed.usageByAccount && typeof parsed.usageByAccount === 'object'
+            ? parsed.usageByAccount
+            : {},
+          globalEngines: sanitizeGlobalEngines(parsed.globalEngines, adminUsername),
+        };
+        // Ensure admin exists
         if (!store.accounts[adminId]) {
           store.accounts[adminId] = {
             id: adminId,
@@ -188,6 +259,8 @@ function loadStoreFromDisk(): AccountsStoreFile {
             role: 'admin',
             canUsePractice: true,
             canChangeAsrEngine: true,
+            canChangeTranslationEngine: true,
+            canUseOriginalTranslationMode: true,
             active: true,
             passwordHash: '',
             createdAt: now,
@@ -221,21 +294,261 @@ function persistStoreToDisk(): void {
   }
 }
 
+function sanitizeNotifications(raw: unknown): AccountNotification[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: AccountNotification[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<AccountNotification>;
+    if (rec.kind !== 'asr_changed' && rec.kind !== 'translation_changed') continue;
+    if (typeof rec.id !== 'string' || !rec.id.trim()) continue;
+    if (typeof rec.engineId !== 'string' || !rec.engineId.trim()) continue;
+    clean.push({
+      id: rec.id.slice(0, 64),
+      kind: rec.kind,
+      engineId: rec.engineId.slice(0, 64),
+      updatedBy: typeof rec.updatedBy === 'string' ? rec.updatedBy.slice(0, 32) : 'ADMIN',
+      createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
+      read: Boolean(rec.read),
+    });
+    if (clean.length >= MAX_NOTIFICATIONS_PER_USER) break;
+  }
+  return clean;
+}
+
+function sanitizeAvatarDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > MAX_AVATAR_DATA_URL_LENGTH) return undefined;
+  if (!AVATAR_DATA_URL_PATTERN.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 export function toPublicUser(account: StoredAccountRecord): AppUser {
+  const safeAvatar = sanitizeAvatarDataUrl(account.avatarDataUrl);
   return {
     id: account.id,
     username: account.username,
+    displayName: typeof account.displayName === 'string' ? account.displayName.trim() : '',
+    avatarDataUrl: safeAvatar || '',
     role: account.role,
     canUsePractice: account.role === 'admin' ? true : Boolean(account.canUsePractice),
     canChangeAsrEngine: account.role === 'admin' ? true : Boolean(account.canChangeAsrEngine),
+    canChangeTranslationEngine:
+      account.role === 'admin' ? true : Boolean(account.canChangeTranslationEngine),
+    canUseOriginalTranslationMode:
+      account.role === 'admin' ? true : Boolean(account.canUseOriginalTranslationMode),
     active: Boolean(account.active),
     hasPassword:
       account.role === 'admin'
         ? Boolean(getConfiguredAdminPassword() || account.passwordHash)
         : Boolean(account.passwordHash),
+    notifications: sanitizeNotifications(account.notifications),
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
   };
+}
+
+export function getGlobalEngineSettings(): GlobalEngineSettings {
+  if (!storeState.globalEngines) {
+    storeState.globalEngines = sanitizeGlobalEngines(undefined, getConfiguredAdminUsername());
+  }
+  return { ...storeState.globalEngines };
+}
+
+export function updateGlobalEngineSettings(
+  updates: {
+    translationEngine?: TranslationEngine;
+    transcriptionEngine?: TranscriptionEngine;
+  },
+  updatedBy: string,
+  updatedByAccountId?: string
+): {
+  settings: GlobalEngineSettings;
+  notifiedUsers: AppUser[];
+  translationChanged: boolean;
+  transcriptionChanged: boolean;
+} {
+  const current = getGlobalEngineSettings();
+  const nextTranslation =
+    updates.translationEngine && VALID_TRANSLATION_ENGINES.has(updates.translationEngine)
+      ? updates.translationEngine
+      : current.translationEngine;
+  const nextTranscription =
+    updates.transcriptionEngine && VALID_TRANSCRIPTION_ENGINES.has(updates.transcriptionEngine)
+      ? updates.transcriptionEngine
+      : current.transcriptionEngine;
+
+  const translationChanged = nextTranslation !== current.translationEngine;
+  const transcriptionChanged = nextTranscription !== current.transcriptionEngine;
+  const now = new Date().toISOString();
+  const actorName = updatedBy.trim() || getConfiguredAdminUsername();
+
+  const next: GlobalEngineSettings = {
+    translationEngine: nextTranslation,
+    transcriptionEngine: nextTranscription,
+    updatedAt: now,
+    updatedBy: actorName,
+  };
+
+  storeState.globalEngines = next;
+
+  const notifiedUsers: AppUser[] = [];
+  if (translationChanged || transcriptionChanged) {
+    for (const acc of Object.values(storeState.accounts)) {
+      if (!acc.active) continue;
+      if (updatedByAccountId && acc.id === updatedByAccountId) continue;
+      const newNotifs: AccountNotification[] = [];
+      if (transcriptionChanged) {
+        newNotifs.push({
+          id: `notif-asr-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          kind: 'asr_changed',
+          engineId: nextTranscription,
+          updatedBy: actorName,
+          createdAt: now,
+          read: false,
+        });
+      }
+      if (translationChanged) {
+        newNotifs.push({
+          id: `notif-tr-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          kind: 'translation_changed',
+          engineId: nextTranslation,
+          updatedBy: actorName,
+          createdAt: now,
+          read: false,
+        });
+      }
+      const existingNotifs = sanitizeNotifications(acc.notifications);
+      acc.notifications = [...newNotifs, ...existingNotifs].slice(0, MAX_NOTIFICATIONS_PER_USER);
+      notifiedUsers.push(toPublicUser(acc));
+    }
+  }
+
+  persistStoreToDisk();
+  return {
+    settings: { ...next },
+    notifiedUsers,
+    translationChanged,
+    transcriptionChanged,
+  };
+}
+
+export function updateOwnProfile(
+  accountId: string,
+  updates: {
+    displayName?: string;
+    avatarDataUrl?: string;
+  }
+): { ok: true; user: AppUser } | { ok: false; error: string; status: number } {
+  const account = storeState.accounts[accountId];
+  if (!account || !account.active) {
+    return { ok: false, error: 'Cuenta no encontrada.', status: 404 };
+  }
+
+  if (typeof updates.displayName === 'string') {
+    const cleanName = updates.displayName.replace(/\s+/g, ' ').trim();
+    if (cleanName.length > 60) {
+      return {
+        ok: false,
+        error: 'El nombre no puede superar 60 caracteres.',
+        status: 400,
+      };
+    }
+    account.displayName = cleanName;
+  }
+
+  if (updates.avatarDataUrl !== undefined) {
+    if (typeof updates.avatarDataUrl !== 'string') {
+      return { ok: false, error: 'Formato de foto de perfil inválido.', status: 400 };
+    }
+    const trimmed = updates.avatarDataUrl.trim();
+    if (!trimmed) {
+      account.avatarDataUrl = '';
+    } else {
+      if (trimmed.length > MAX_AVATAR_DATA_URL_LENGTH) {
+        return {
+          ok: false,
+          error: 'La imagen es demasiado grande. Intenta con una foto más pequeña.',
+          status: 400,
+        };
+      }
+      if (!AVATAR_DATA_URL_PATTERN.test(trimmed)) {
+        return {
+          ok: false,
+          error: 'Solo se admiten imágenes JPG, PNG o WebP para la foto de perfil.',
+          status: 400,
+        };
+      }
+      account.avatarDataUrl = trimmed;
+    }
+  }
+
+  account.updatedAt = new Date().toISOString();
+  persistStoreToDisk();
+  return { ok: true, user: toPublicUser(account) };
+}
+
+export function changeOwnPassword(
+  accountId: string,
+  currentPassword: string,
+  newPassword: string
+): { ok: true; user: AppUser } | { ok: false; error: string; status: number } {
+  const account = storeState.accounts[accountId];
+  if (!account || !account.active) {
+    return { ok: false, error: 'Cuenta no encontrada.', status: 404 };
+  }
+
+  const envAdminPass = getConfiguredAdminPassword();
+  if (account.role === 'admin' && envAdminPass) {
+    return {
+      ok: false,
+      error:
+        'La contraseña de administrador está configurada mediante la variable de entorno ADMIN_PASSWORD.',
+      status: 400,
+    };
+  }
+
+  if (!account.passwordHash || !verifyPasswordHash(currentPassword, account.passwordHash)) {
+    return { ok: false, error: 'La contraseña actual es incorrecta.', status: 401 };
+  }
+
+  const cleanNew = newPassword.trim();
+  if (cleanNew.length < 6 || cleanNew.length > 128) {
+    return {
+      ok: false,
+      error: 'La nueva contraseña debe tener entre 6 y 128 caracteres.',
+      status: 400,
+    };
+  }
+
+  account.passwordHash = hashPassword(cleanNew);
+  account.updatedAt = new Date().toISOString();
+  persistStoreToDisk();
+  return { ok: true, user: toPublicUser(account) };
+}
+
+export function markUserNotificationsRead(
+  accountId: string,
+  clearAll = false
+): { ok: true; user: AppUser } | { ok: false; error: string; status: number } {
+  const account = storeState.accounts[accountId];
+  if (!account || !account.active) {
+    return { ok: false, error: 'Cuenta no encontrada.', status: 404 };
+  }
+
+  if (clearAll) {
+    account.notifications = [];
+  } else {
+    account.notifications = sanitizeNotifications(account.notifications).map((n) => ({
+      ...n,
+      read: true,
+    }));
+  }
+
+  persistStoreToDisk();
+  return { ok: true, user: toPublicUser(account) };
 }
 
 export function getAdminAccount(): StoredAccountRecord {
@@ -253,6 +566,8 @@ export function getAdminAccount(): StoredAccountRecord {
     role: 'admin',
     canUsePractice: true,
     canChangeAsrEngine: true,
+    canChangeTranslationEngine: true,
+    canUseOriginalTranslationMode: true,
     active: true,
     passwordHash: '',
     createdAt: now,
@@ -450,6 +765,8 @@ export function createManagedUser(input: {
   password: string;
   canUsePractice?: boolean;
   canChangeAsrEngine?: boolean;
+  canChangeTranslationEngine?: boolean;
+  canUseOriginalTranslationMode?: boolean;
 }): { ok: true; user: AppUser } | { ok: false; error: string; status: number } {
   const cleanUsername = input.username.trim().toUpperCase();
   const cleanPassword = input.password.trim();
@@ -485,6 +802,8 @@ export function createManagedUser(input: {
     role: 'user',
     canUsePractice: Boolean(input.canUsePractice),
     canChangeAsrEngine: Boolean(input.canChangeAsrEngine),
+    canChangeTranslationEngine: Boolean(input.canChangeTranslationEngine),
+    canUseOriginalTranslationMode: Boolean(input.canUseOriginalTranslationMode),
     active: true,
     passwordHash: hashPassword(cleanPassword),
     createdAt: now,
@@ -501,6 +820,8 @@ export function updateManagedUser(
   updates: {
     canUsePractice?: boolean;
     canChangeAsrEngine?: boolean;
+    canChangeTranslationEngine?: boolean;
+    canUseOriginalTranslationMode?: boolean;
     active?: boolean;
     password?: string;
   }
@@ -536,6 +857,12 @@ export function updateManagedUser(
     }
     if (typeof updates.canChangeAsrEngine === 'boolean') {
       account.canChangeAsrEngine = updates.canChangeAsrEngine;
+    }
+    if (typeof updates.canChangeTranslationEngine === 'boolean') {
+      account.canChangeTranslationEngine = updates.canChangeTranslationEngine;
+    }
+    if (typeof updates.canUseOriginalTranslationMode === 'boolean') {
+      account.canUseOriginalTranslationMode = updates.canUseOriginalTranslationMode;
     }
     if (typeof updates.active === 'boolean') {
       account.active = updates.active;
@@ -643,6 +970,7 @@ export function listAdminUsersWithUsage(): AdminUserSummary[] {
   return accounts.map((acc) => ({
     user: toPublicUser(acc),
     dailyReports: storeState.usageByAccount[acc.id] ?? {},
+    isOnline: false,
   }));
 }
 
@@ -673,14 +1001,25 @@ export function importFromCloudSync(payload: {
       storeState.accounts[id] = {
         id,
         username: acc.username.trim().toUpperCase(),
+        displayName:
+          typeof acc.displayName === 'string' && acc.displayName.trim()
+            ? acc.displayName.trim().slice(0, 60)
+            : existing?.displayName ?? '',
+        avatarDataUrl:
+          sanitizeAvatarDataUrl(acc.avatarDataUrl) || existing?.avatarDataUrl || '',
         role,
         canUsePractice: role === 'admin' ? true : Boolean(acc.canUsePractice),
         canChangeAsrEngine: role === 'admin' ? true : Boolean(acc.canChangeAsrEngine),
+        canChangeTranslationEngine:
+          role === 'admin' ? true : Boolean(acc.canChangeTranslationEngine),
+        canUseOriginalTranslationMode:
+          role === 'admin' ? true : Boolean(acc.canUseOriginalTranslationMode),
         active: role === 'admin' ? true : acc.active !== false,
         passwordHash:
           typeof acc.passwordHash === 'string' && acc.passwordHash.startsWith('scrypt:')
             ? acc.passwordHash
             : existing?.passwordHash ?? '',
+        notifications: existing?.notifications ?? [],
         createdAt: typeof acc.createdAt === 'string' && acc.createdAt ? acc.createdAt : existing?.createdAt ?? now,
         updatedAt: now,
       };

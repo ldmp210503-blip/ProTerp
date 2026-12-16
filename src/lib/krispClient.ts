@@ -9,6 +9,7 @@ import {
   type IErrorPayload,
   type IVtTextEvent,
 } from '@krisp.ai/krisp-vt-sdk';
+import { getLangMeta, getPairMeta } from './languagePairs';
 import type {
   AudioChannel,
   DetectedLanguage,
@@ -82,29 +83,20 @@ export function resolveKrispLanguages(
   direction: TranslationDirection,
   channel: AudioChannel
 ): KrispLanguageConfig {
-  if (pair === 'pt-es') {
-    if (direction === 'pt-es') {
-      return { from: 'pt-BR', to: 'es-ES', sourceLang: 'pt' };
-    }
-    if (direction === 'es-pt') {
-      return { from: 'es-ES', to: 'pt-BR', sourceLang: 'es' };
-    }
-    // Auto mode: remote screen audio defaults to PT -> ES; local mic defaults to ES -> PT
-    return channel === 'screen'
-      ? { from: 'pt-BR', to: 'es-ES', sourceLang: 'pt' }
-      : { from: 'es-ES', to: 'pt-BR', sourceLang: 'es' };
-  }
+  const meta = getPairMeta(pair);
+  const langA = getLangMeta(meta.langA);
+  const langB = getLangMeta(meta.langB);
 
-  if (direction === 'en-es') {
-    return { from: 'en-US', to: 'es-ES', sourceLang: 'en' };
+  if (direction === meta.aToB) {
+    return { from: langA.bcp47, to: langB.bcp47, sourceLang: meta.langA };
   }
-  if (direction === 'es-en') {
-    return { from: 'es-ES', to: 'en-US', sourceLang: 'es' };
+  if (direction === meta.bToA) {
+    return { from: langB.bcp47, to: langA.bcp47, sourceLang: meta.langB };
   }
-  // Auto mode: remote screen audio defaults to EN -> ES; local mic defaults to ES -> EN
+  // Auto mode: remote screen audio defaults to A -> B; local mic defaults to B -> A
   return channel === 'screen'
-    ? { from: 'en-US', to: 'es-ES', sourceLang: 'en' }
-    : { from: 'es-ES', to: 'en-US', sourceLang: 'es' };
+    ? { from: langA.bcp47, to: langB.bcp47, sourceLang: meta.langA }
+    : { from: langB.bcp47, to: langA.bcp47, sourceLang: meta.langB };
 }
 
 function isValidKrispTerm(value: string): boolean {

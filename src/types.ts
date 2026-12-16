@@ -1,16 +1,31 @@
 export type AudioChannel = 'screen' | 'mic';
 
-export type LanguagePair = 'en-es' | 'pt-es';
+export type LanguagePair = 'en-es' | 'pt-es' | 'pt-en' | 'it-es' | 'it-en';
 
-export type TranslationDirection = 'auto' | 'en-es' | 'es-en' | 'pt-es' | 'es-pt';
+export type TranslationDirection =
+  | 'auto'
+  | 'en-es'
+  | 'es-en'
+  | 'pt-es'
+  | 'es-pt'
+  | 'pt-en'
+  | 'en-pt'
+  | 'it-es'
+  | 'es-it'
+  | 'it-en'
+  | 'en-it';
 
-export type DetectedLanguage = 'en' | 'pt' | 'es';
+export type DetectedLanguage = 'en' | 'pt' | 'es' | 'it';
+
+export type AppLocale = 'es' | 'en' | 'pt' | 'it';
 
 export type ColumnOrder = 'foreign-es' | 'es-foreign';
 
 export type SourceFilter = 'all' | AudioChannel;
 
 export type DisplayMode = 'continuous' | 'blocks';
+
+export type LayoutMode = 'dual-language' | 'original-translation';
 
 export type TranslationEngine =
   | 'google-translate'
@@ -37,16 +52,39 @@ export type ThemeMode =
 
 export type UserRole = 'admin' | 'user';
 
+export type AccountNotificationKind = 'asr_changed' | 'translation_changed';
+
+export interface AccountNotification {
+  id: string;
+  kind: AccountNotificationKind;
+  engineId: string;
+  updatedBy: string;
+  createdAt: string;
+  read: boolean;
+}
+
 export interface AppUser {
   id: string;
   username: string;
+  displayName?: string;
+  avatarDataUrl?: string;
   role: UserRole;
   canUsePractice: boolean;
   canChangeAsrEngine: boolean;
+  canChangeTranslationEngine: boolean;
+  canUseOriginalTranslationMode: boolean;
   active: boolean;
   hasPassword: boolean;
+  notifications?: AccountNotification[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface GlobalEngineSettings {
+  translationEngine: TranslationEngine;
+  transcriptionEngine: TranscriptionEngine;
+  updatedAt: string;
+  updatedBy: string;
 }
 
 export interface AuthStatus {
@@ -59,12 +97,15 @@ export interface AuthStatus {
 export interface AdminUserSummary {
   user: AppUser;
   dailyReports: Record<string, DailyUsageReport>;
+  isOnline: boolean;
+  lastSeenAt?: string;
 }
 
 export interface DailyLanguageWords {
   en: number;
   pt: number;
   es: number;
+  it?: number;
 }
 
 export interface DailyUsageReport {
@@ -227,6 +268,18 @@ export type ServerWsMessage =
       context: LiveConversationContext;
     }
   | {
+      type: 'global_engines_updated';
+      settings: GlobalEngineSettings;
+    }
+  | {
+      type: 'user_updated';
+      user: AppUser;
+    }
+  | {
+      type: 'presence_updated';
+      onlineUserIds: string[];
+    }
+  | {
       type: 'interim';
       channel: AudioChannel;
       pair: LanguagePair;
@@ -278,6 +331,7 @@ export interface PracticeSessionConfig {
   level: PracticeLevel;
   voiceName: PracticeVoiceName;
   totalTurns: number;
+  appLocale?: AppLocale;
 }
 
 export interface PracticeTurn {

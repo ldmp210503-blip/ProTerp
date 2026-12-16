@@ -3,6 +3,7 @@ import { startAudioCapture, type AudioCaptureHandle } from '../lib/audioCapture'
 import { authFetch, getAuthToken } from '../lib/authClient';
 import { PcmStreamPlayer } from '../lib/pcmPlayer';
 import type {
+  AppLocale,
   PracticeClientWsMessage,
   PracticeFeedbackReport,
   PracticeServerWsMessage,
@@ -65,6 +66,7 @@ export function usePracticeAgent({ selectedMicId, onBeforeStartMic }: UsePractic
   const lastFeedbackPayloadRef = useRef<{
     pair: PracticeSessionConfig['pair'];
     scenarioTitle: string;
+    appLocale?: AppLocale;
     transcript: Array<{ role: 'agent' | 'user'; text: string }>;
   } | null>(null);
   const intentionalCloseRef = useRef(false);
@@ -327,6 +329,7 @@ export function usePracticeAgent({ selectedMicId, onBeforeStartMic }: UsePractic
     async (payload: {
       pair: PracticeSessionConfig['pair'];
       scenarioTitle: string;
+      appLocale?: AppLocale;
       transcript: Array<{ role: 'agent' | 'user'; text: string }>;
     }) => {
       lastFeedbackPayloadRef.current = payload;
@@ -378,6 +381,7 @@ export function usePracticeAgent({ selectedMicId, onBeforeStartMic }: UsePractic
     await fetchFeedbackReport({
       pair: configSnapshot.pair,
       scenarioTitle: configSnapshot.scenarioTitle,
+      appLocale: configSnapshot.appLocale,
       transcript: transcriptSnapshot,
     });
   }, [fetchFeedbackReport, finalizeOpenTurns, teardownMediaAndSocket]);
@@ -396,6 +400,7 @@ export function usePracticeAgent({ selectedMicId, onBeforeStartMic }: UsePractic
       await fetchFeedbackReport({
         pair: configSnapshot.pair,
         scenarioTitle: configSnapshot.scenarioTitle,
+        appLocale: configSnapshot.appLocale,
         transcript: transcriptSnapshot,
       });
     }

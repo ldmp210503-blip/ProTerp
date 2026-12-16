@@ -51,6 +51,14 @@
           "type": "boolean",
           "description": "Whether the account is allowed to change the transcription engine"
         },
+        "canChangeTranslationEngine": {
+          "type": "boolean",
+          "description": "Whether the account is allowed to change the translation engine"
+        },
+        "canUseOriginalTranslationMode": {
+          "type": "boolean",
+          "description": "Whether the account is allowed to use the Original / Translation split column mode"
+        },
         "active": {
           "type": "boolean",
           "description": "Whether the account is active and allowed to sign in"
@@ -84,6 +92,8 @@
         "role",
         "canUsePractice",
         "canChangeAsrEngine",
+        "canChangeTranslationEngine",
+        "canUseOriginalTranslationMode",
         "active",
         "passwordHash",
         "ownerUid",

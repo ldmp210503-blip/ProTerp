@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authFetch } from '../lib/authClient';
+import { getPairMeta } from '../lib/languagePairs';
 import {
   createEmptyDailyReport,
   loadDailyReports,
@@ -62,6 +63,7 @@ function mergeTwoDailyReports(
       en: Math.max(a.langWords.en, b.langWords.en),
       pt: Math.max(a.langWords.pt, b.langWords.pt),
       es: Math.max(a.langWords.es, b.langWords.es),
+      it: Math.max(a.langWords.it ?? 0, b.langWords.it ?? 0),
     },
     hourlySeconds,
     hourlyWords,
@@ -74,20 +76,20 @@ function classifyFinalEntry(entry: TranscriptEntry): {
   totalWords: number;
   lang: DetectedLanguage;
 } {
+  const pairMeta = getPairMeta(entry.pair);
   const foreign = entry.foreignText.trim();
   const spanish = entry.spanish.trim();
   const raw = entry.rawText.trim();
+  const isSideB = entry.detectedLanguage === pairMeta.langB;
 
   const sourceText =
-    raw ||
-    (entry.detectedLanguage === 'es' ? spanish || foreign : foreign || spanish);
+    raw || (isSideB ? spanish || foreign : foreign || spanish);
   const totalWords = Math.max(
     countWords(sourceText),
-    countWords(entry.detectedLanguage === 'es' ? spanish : foreign)
+    countWords(isSideB ? spanish : foreign)
   );
 
-  const lang: DetectedLanguage =
-    entry.detectedLanguage ?? (entry.pair === 'pt-es' ? 'pt' : 'en');
+  const lang: DetectedLanguage = entry.detectedLanguage ?? pairMeta.langA;
 
   if (totalWords === 0) {
     return { translatedWords: 0, untranslatedWords: 0, totalWords: 0, lang };
@@ -409,7 +411,7 @@ export function useUsageReports({
           segmentsDelta: 0,
           screenWordsDelta: 0,
           micWordsDelta: 0,
-          langDelta: { en: 0, pt: 0, es: 0 },
+          langDelta: { en: 0, pt: 0, es: 0, it: 0 },
           hourlyWordsDelta: {},
         };
         deltasByDate.set(dateKey, bucket);
@@ -503,6 +505,7 @@ export function useUsageReports({
               en: Math.max(0, base.langWords.en + delta.langDelta.en),
               pt: Math.max(0, base.langWords.pt + delta.langDelta.pt),
               es: Math.max(0, base.langWords.es + delta.langDelta.es),
+              it: Math.max(0, (base.langWords.it ?? 0) + delta.langDelta.it),
             },
             hourlyWords: nextHourlyWords,
           };

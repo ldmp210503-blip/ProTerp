@@ -4,6 +4,7 @@ import {
   AudioLines,
   Check,
   ChevronDown,
+  Globe,
   Languages,
   Mic,
   Minus,
@@ -11,12 +12,20 @@ import {
   Plus,
   X,
 } from 'lucide-react';
+import {
+  LANGUAGE_PAIR_OPTIONS,
+  getDirectionOptionsForPair,
+  getPairMeta,
+} from '../lib/languagePairs';
+import { APP_LOCALE_OPTIONS, useI18n } from '../lib/i18n';
 import { THEME_PRESETS } from '../lib/themes';
+import { AdminEngineGuide } from './AdminEngineGuide';
 import { BrandLogo } from './BrandLogo';
 import type {
   ColumnOrder,
   DisplayMode,
   LanguagePair,
+  LayoutMode,
   SourceFilter,
   ThemeMode,
   TranscriptionEngine,
@@ -37,38 +46,38 @@ export const ENGINE_OPTIONS: ReadonlyArray<EngineOption> = [
   {
     id: 'google-translate',
     label: 'Google Translate Express',
-    tag: 'Recomendado · Más veloz',
-    description: 'Traducción instantánea de Google en tiempo real (~50 ms)',
+    tag: 'Recomendado · 0 créditos Gemini',
+    description: 'Traducción instantánea de Google (~50–120 ms) sin gastar cuota de Gemini',
     recommended: true,
   },
   {
     id: 'google-gtx',
     label: 'Google Translate Clásico',
-    tag: 'Rápido',
-    description: 'Motor neuronal de Google por segmentos completos',
+    tag: '0 créditos Gemini · Por bloque',
+    description: 'Motor neuronal clásico de Google por oraciones completas (~120–250 ms)',
   },
   {
     id: 'gemini-lite',
     label: 'Google Gemini Flash Lite',
-    tag: 'Rápido + contexto',
-    description: 'IA de Google con contexto en vivo y glosario técnico',
+    tag: 'Consumo bajo · IA + contexto',
+    description: 'Vista previa gratis + 1 llamada IA por frase con contexto y glosario (~92–95%)',
   },
   {
     id: 'gemini-flash',
     label: 'Google Gemini 4 Flash',
-    tag: 'Más preciso',
-    description: 'Máxima precisión profesional y terminología compleja',
+    tag: 'Más preciso · Mayor consumo',
+    description: 'Máxima precisión profesional (~95–97%), mayor gasto de cuota Gemini',
   },
   {
     id: 'mymemory',
     label: 'MyMemory Neural',
-    tag: 'Alternativo',
-    description: 'Motor público de traducción EN↔ES y PT↔ES',
+    tag: '0 créditos Gemini · Tope diario',
+    description: 'Motor público multilingüe EN/ES/PT/IT (~800–1,000 palabras/día)',
   },
   {
     id: 'krisp',
     label: 'Krisp Voice',
-    tag: 'Voz directa',
+    tag: 'Cuota externa Krisp',
     description: 'Traducción de voz en tiempo real de Krisp',
     requiresKrisp: true,
   },
@@ -86,41 +95,47 @@ export const TRANSCRIPTION_OPTIONS: ReadonlyArray<TranscriptionOption> = [
   {
     id: 'gemini-live-asr',
     label: 'Google Gemini Live Transcribe',
-    tag: 'Recomendado · Más veloz',
-    description: 'Transcripción en vivo en tiempo real para pantalla y micrófono',
+    tag: 'Recomendado · Bajo consumo · Fluido',
+    description: '1 sola sesión continua para subtítulos sin saturar llamadas por minuto (~92–95%)',
     recommended: true,
   },
   {
     id: 'gemini-precision-asr',
     label: 'Google Gemini Audio Precisión',
-    tag: 'Más preciso',
-    description: 'Analiza cada frase completa con mayor exactitud y puntuación',
-  },
-  {
-    id: 'gemini-live-translate',
-    label: 'Google Gemini Live Directo',
-    tag: 'Directo · Voz a texto',
-    description: 'Transcribe y traduce en un solo paso nativo de Google',
+    tag: 'Mejor voz/números · Alto RPM',
+    description:
+      'Máxima exactitud en fechas (21/05/2003) y números (~95–97%); respalda con Live si llena cuota',
   },
   {
     id: 'browser-speech',
     label: 'Chrome Speech (Navegador)',
-    tag: 'Ultra veloz · Micrófono',
-    description: 'Reconocimiento instantáneo del navegador (usa Gemini Live en pantalla)',
+    tag: '0 créditos en Mic · Ultra veloz',
+    description: 'Dictado gratis de Chrome en micrófono (usa Gemini Live en pantalla)',
+  },
+  {
+    id: 'gemini-live-translate',
+    label: 'Google Gemini Live Directo',
+    tag: 'Directo · Consumo moderado/alto',
+    description: 'Transcribe y traduce en un solo paso nativo de Google',
   },
 ];
 
 interface SettingsDrawerProps {
   open: boolean;
   onClose: () => void;
+  isAdmin: boolean;
   pair: LanguagePair;
   onChangePair: (pair: LanguagePair) => void;
   direction: TranslationDirection;
   onChangeDirection: (dir: TranslationDirection) => void;
+  layoutMode: LayoutMode;
+  canUseOriginalTranslationMode: boolean;
+  onChangeLayoutMode: (mode: LayoutMode) => void;
   columnOrder: ColumnOrder;
   onSwapColumns: () => void;
   engine: TranslationEngine;
   onChangeEngine: (engine: TranslationEngine) => void;
+  canChangeTranslationEngine: boolean;
   asrEngine: TranscriptionEngine;
   onChangeAsrEngine: (engine: TranscriptionEngine) => void;
   canChangeAsrEngine: boolean;
@@ -147,14 +162,19 @@ interface SettingsDrawerProps {
 export function SettingsDrawer({
   open,
   onClose,
+  isAdmin,
   pair,
   onChangePair,
   direction,
   onChangeDirection,
+  layoutMode,
+  canUseOriginalTranslationMode,
+  onChangeLayoutMode,
   columnOrder,
   onSwapColumns,
   engine,
   onChangeEngine,
+  canChangeTranslationEngine,
   asrEngine,
   onChangeAsrEngine,
   canChangeAsrEngine,
@@ -177,6 +197,7 @@ export function SettingsDrawer({
   theme,
   onChangeTheme,
 }: SettingsDrawerProps) {
+  const { locale, setLocale, t, langName, pairLabel } = useI18n();
   const [engineMenuOpen, setEngineMenuOpen] = useState(false);
   const [asrMenuOpen, setAsrMenuOpen] = useState(false);
   const engineDropdownRef = useRef<HTMLDivElement | null>(null);
@@ -231,24 +252,19 @@ export function SettingsDrawer({
   const activeAsrOption =
     TRANSCRIPTION_OPTIONS.find((opt) => opt.id === asrEngine) ?? TRANSCRIPTION_OPTIONS[0];
 
-  const directionOptions: { id: TranslationDirection; label: string }[] =
-    pair === 'pt-es'
-      ? [
-          { id: 'auto', label: 'Auto PT ↔ ES' },
-          { id: 'pt-es', label: 'PT → ES' },
-          { id: 'es-pt', label: 'ES → PT' },
-        ]
-      : [
-          { id: 'auto', label: 'Auto EN ↔ ES' },
-          { id: 'en-es', label: 'EN → ES' },
-          { id: 'es-en', label: 'ES → EN' },
-        ];
-
-  const foreignName = pair === 'pt-es' ? 'Portugués' : 'Inglés';
+  const pairMeta = getPairMeta(pair);
+  const langALabel = langName(pairMeta.langA);
+  const langBLabel = langName(pairMeta.langB);
+  const directionOptions = getDirectionOptionsForPair(pair);
+  const pairShort = pairMeta.slashLabel;
   const columnOrderLabel =
-    columnOrder === 'foreign-es'
-      ? `${foreignName} / Español`
-      : `Español / ${foreignName}`;
+    layoutMode === 'original-translation'
+      ? columnOrder === 'foreign-es'
+        ? `${t('transcript.original')} (${pairShort}) / ${t('transcript.translation')}`
+        : `${t('transcript.translation')} / ${t('transcript.original')} (${pairShort})`
+      : columnOrder === 'foreign-es'
+        ? `${langALabel} / ${langBLabel}`
+        : `${langBLabel} / ${langALabel}`;
 
   return (
     <div
@@ -276,17 +292,17 @@ export function SettingsDrawer({
                 id="settings-drawer-title"
                 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-50"
               >
-                Ajustes del traductor
+                {t('settings.title')}
               </h2>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Idiomas, motores, audio, lectura, contexto y tema visual
+                {t('settings.subtitle')}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Cerrar ajustes"
+            aria-label={t('settings.close')}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--app-border)] text-zinc-600 transition-colors hover:border-[var(--app-border-strong)] hover:bg-[var(--app-surface-hover)] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-400 dark:hover:text-white"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -296,52 +312,95 @@ export function SettingsDrawer({
         {/* Scrollable Content */}
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           <div className="divide-y divide-[var(--app-border)]">
-            {/* 1. Languages & Direction */}
+            {/* 0. App Interface & Practice AI Feedback Language */}
             <section className="pb-6">
+              <div className="flex items-center gap-2">
+                <Globe className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
+                  {t('settings.sectionAppLanguage')}
+                </h3>
+              </div>
+              <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                {t('settings.appLanguageDesc')}
+              </p>
+
+              <div
+                role="radiogroup"
+                aria-label={t('settings.sectionAppLanguage')}
+                className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4"
+              >
+                {APP_LOCALE_OPTIONS.map((opt) => {
+                  const selected = locale === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setLocale(opt.id)}
+                      className={`flex min-h-[40px] items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                        selected
+                          ? 'border-blue-600 bg-blue-50/75 text-blue-800 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-300'
+                          : 'border-[var(--app-border)] bg-[var(--app-bg)] text-zinc-800 hover:border-[var(--app-border-strong)] hover:bg-[var(--app-surface-hover)] dark:text-zinc-200'
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      <span className="font-mono text-[10px] opacity-70">{opt.short}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 1. Languages & Direction */}
+            <section className="py-6">
               <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
-                Lenguajes disponibles
+                {t('settings.sectionLanguages')}
               </h3>
 
               <div className="mt-4 space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    Par de idiomas
-                  </label>
-                  <div
-                    role="group"
-                    aria-label="Par de idiomas"
-                    className="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-[#0B0D10]"
+                  <label
+                    htmlFor="settings-language-pair"
+                    className="block text-sm font-medium text-zinc-900 dark:text-zinc-100"
                   >
-                    {(
-                      [
-                        { id: 'en-es', label: 'Inglés ↔ Español (EN ↔ ES)' },
-                        { id: 'pt-es', label: 'Portugués ↔ Español (PT ↔ ES)' },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onChangePair(opt.id)}
-                        aria-pressed={pair === opt.id}
-                        className={`min-h-[38px] rounded-md px-3 py-2 text-xs font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                          pair === opt.id
-                            ? 'bg-blue-700 text-white dark:bg-blue-600'
-                            : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-200'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                    {t('settings.availableLanguages')}
+                  </label>
+                  <div className="relative mt-2">
+                    <Languages
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-600 dark:text-blue-400"
+                      aria-hidden="true"
+                    />
+                    <select
+                      id="settings-language-pair"
+                      value={pair}
+                      onChange={(e) => onChangePair(e.target.value as LanguagePair)}
+                      className="min-h-[42px] w-full appearance-none rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] py-2 pl-9 pr-9 text-sm font-medium text-zinc-900 transition-colors hover:border-[var(--app-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-100"
+                    >
+                      {LANGUAGE_PAIR_OPTIONS.map((opt) => (
+                        <option
+                          key={opt.id}
+                          value={opt.id}
+                          className="bg-white text-zinc-900 dark:bg-[#13161B] dark:text-zinc-100"
+                        >
+                          {pairLabel(opt.id)} ({opt.shortLabel})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500 dark:text-zinc-400"
+                      aria-hidden="true"
+                    />
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    Dirección de traducción
+                    {t('settings.direction')}
                   </label>
                   <div
                     role="group"
-                    aria-label="Dirección de traducción"
+                    aria-label={t('settings.direction')}
                     className="mt-2 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-[#0B0D10]"
                   >
                     {directionOptions.map((opt) => (
@@ -362,13 +421,74 @@ export function SettingsDrawer({
                   </div>
                 </div>
 
+                {/* Column Layout Mode: Doble columna · Doble lenguaje vs Original · Traducción */}
+                <div className="pt-1">
+                  <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                    {t('settings.columnMode')}
+                  </label>
+                  {canUseOriginalTranslationMode ? (
+                    <div
+                      role="radiogroup"
+                      aria-label={t('settings.columnMode')}
+                      className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
+                    >
+                      {(
+                        [
+                          {
+                            id: 'dual-language',
+                            title: t('settings.dualColumnTitle'),
+                            desc: t('settings.dualColumnDesc', { a: langALabel, b: langBLabel }),
+                          },
+                          {
+                            id: 'original-translation',
+                            title: t('settings.origTransTitle', { pair: pairShort }),
+                            desc: t('settings.origTransDesc'),
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = layoutMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => onChangeLayoutMode(opt.id)}
+                            className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                              selected
+                                ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/35'
+                                : 'border-[var(--app-border)] bg-[var(--app-bg)] hover:border-[var(--app-border-strong)] hover:bg-[var(--app-surface-hover)]'
+                            }`}
+                          >
+                            <div className="text-xs font-semibold text-zinc-950 dark:text-white">
+                              {opt.title}
+                            </div>
+                            <p className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                              {opt.desc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3.5 py-2.5">
+                      <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        {t('settings.dualColumnTitle')}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {t('settings.origTransAdminControlled')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex items-center justify-between gap-4 pt-1">
                   <div>
                     <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                      Orden de columnas
+                      {t('settings.columnOrder')}
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Actual: {columnOrderLabel}
+                      {t('settings.current', { value: columnOrderLabel })}
                     </p>
                   </div>
                   <button
@@ -377,7 +497,7 @@ export function SettingsDrawer({
                     className="inline-flex min-h-[36px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-zinc-200 bg-[#FAFAFA] px-3 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:border-[#2A303C] dark:bg-[#0B0D10] dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-[#1A1E26]"
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Invertir columnas</span>
+                    <span>{t('settings.invertColumns')}</span>
                   </button>
                 </div>
               </div>
@@ -385,21 +505,31 @@ export function SettingsDrawer({
 
             {/* 2. Translation & Transcription Engine Dropdowns */}
             <section className="py-6">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
-                Motores activos
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
+                  {t('settings.activeEngines')}
+                </h3>
+                {isAdmin && (
+                  <span className="text-[11px] font-medium text-blue-700 dark:text-blue-400">
+                    {t('settings.syncedAllUsers')}
+                  </span>
+                )}
+              </div>
 
               <div className="mt-4 space-y-5">
-                {/* Translation Engine */}
-                <div>
-                  <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    Motor de traducción
-                  </label>
-                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                    Elige entre respuesta instantánea o máxima precisión contextual.
-                  </p>
+                {/* Translation Engine — independently gated */}
+                {canChangeTranslationEngine ? (
+                  <div>
+                    <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                      {t('settings.translationEngine')}
+                    </label>
+                    <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                      {isAdmin
+                        ? t('settings.translationEngineAdminDesc')
+                        : t('settings.translationEngineUserDesc')}
+                    </p>
 
-                  <div ref={engineDropdownRef} className="relative mt-2.5">
+                    <div ref={engineDropdownRef} className="relative mt-2.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -508,15 +638,32 @@ export function SettingsDrawer({
                     )}
                   </div>
                 </div>
+                ) : (
+                  <div className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        <Languages className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                        <span className="truncate">
+                          {t('settings.translationEngine')}: {activeEngineOption.label}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {t('settings.adminControlled')}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
-                {/* Transcription Engine — restricted to Admin or permitted users */}
+                {/* Transcription Engine — independently gated */}
                 {canChangeAsrEngine ? (
                   <div>
                     <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                      Motor de transcripción
+                      {t('settings.transcriptionEngine')}
                     </label>
                     <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                      Controla cómo se convierte la voz de Pantalla y Micrófono en texto.
+                      {isAdmin
+                        ? t('settings.translationEngineAdminDesc')
+                        : t('settings.transcriptionEngineUserDesc')}
                     </p>
 
                     <div ref={asrDropdownRef} className="relative mt-2.5">
@@ -630,11 +777,31 @@ export function SettingsDrawer({
                   </div>
                 ) : (
                   <div className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3.5 py-2.5">
-                    <div className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                      <AudioLines className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-                      <span>Motor de transcripción gestionado por el administrador</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        <AudioLines className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                        <span className="truncate">
+                          {t('settings.transcriptionEngine')}: {activeAsrOption.label}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {t('settings.adminControlled')}
+                      </span>
                     </div>
                   </div>
+                )}
+
+                {/* Admin-only Detailed Engine, Credits & Accuracy Guide */}
+                {isAdmin && (
+                  <AdminEngineGuide
+                    activeAsr={asrEngine}
+                    activeTranslation={engine}
+                    hasKrispKey={hasKrispKey}
+                    onSelectAsr={onChangeAsrEngine}
+                    onSelectTranslation={onChangeEngine}
+                    collapsible
+                    defaultOpen={false}
+                  />
                 )}
               </div>
             </section>
@@ -642,7 +809,7 @@ export function SettingsDrawer({
             {/* 3. Audio & Source Controls */}
             <section className="py-6">
               <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
-                Audio y fuentes
+                {t('settings.audioAndSources')}
               </h3>
 
               <div className="mt-4 space-y-4">
@@ -652,7 +819,7 @@ export function SettingsDrawer({
                     className="flex items-center gap-1.5 text-sm font-medium text-zinc-900 dark:text-zinc-100"
                   >
                     <Mic className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
-                    <span>Micrófono predeterminado</span>
+                    <span>{t('settings.defaultMic')}</span>
                   </label>
                   <select
                     id="settings-mic-select"
@@ -661,34 +828,34 @@ export function SettingsDrawer({
                     disabled={micActive}
                     className="mt-2 min-h-[40px] w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-60 dark:text-zinc-200"
                   >
-                    <option value="">Micrófono predeterminado del sistema</option>
+                    <option value="">{t('settings.systemDefaultMic')}</option>
                     {micDevices.map((d, idx) => (
                       <option key={d.deviceId || idx} value={d.deviceId}>
-                        {d.label || `Micrófono ${idx + 1}`}
+                        {d.label || `${t('audio.mic')} ${idx + 1}`}
                       </option>
                     ))}
                   </select>
                   {micActive && (
                     <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      Detén el micrófono activo para cambiar el dispositivo de entrada.
+                      {t('settings.stopMicToChange')}
                     </p>
                   )}
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    Filtrar transcripción por fuente
+                    {t('settings.filterBySource')}
                   </label>
                   <div
                     role="group"
-                    aria-label="Filtrar por fuente de audio"
+                    aria-label={t('settings.filterBySource')}
                     className="mt-2 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-[#0B0D10]"
                   >
                     {(
                       [
-                        { id: 'all', label: 'Todas' },
-                        { id: 'screen', label: 'Pantalla' },
-                        { id: 'mic', label: 'Micrófono' },
+                        { id: 'all', label: t('settings.all') },
+                        { id: 'screen', label: t('audio.screen') },
+                        { id: 'mic', label: t('audio.mic') },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -711,9 +878,9 @@ export function SettingsDrawer({
             </section>
 
             {/* 4. Reading, Font Size, Blur & Live Context */}
-            <section className="pt-6">
+            <section className="py-6">
               <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
-                Lectura y contexto en vivo
+                {t('settings.readingAndContext')}
               </h3>
 
               <div className="mt-4 space-y-5">
@@ -721,21 +888,21 @@ export function SettingsDrawer({
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                      Formato de lectura
+                      {t('settings.readingFormat')}
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Texto seguido continuo o separado por bloques.
+                      {t('settings.readingFormatDesc')}
                     </p>
                   </div>
                   <div
                     role="group"
-                    aria-label="Formato de lectura"
+                    aria-label={t('settings.readingFormat')}
                     className="inline-flex shrink-0 items-center rounded-lg bg-zinc-100 p-0.5 dark:bg-[#0B0D10]"
                   >
                     {(
                       [
-                        { id: 'continuous', label: 'Continuo' },
-                        { id: 'blocks', label: 'Bloques' },
+                        { id: 'continuous', label: t('settings.continuous') },
+                        { id: 'blocks', label: t('settings.blocks') },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -759,22 +926,22 @@ export function SettingsDrawer({
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                      Tamaño de letra
+                      {t('settings.fontSize')}
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Escala el texto traducido sin alterar la estructura.
+                      {t('settings.fontSizeDesc')}
                     </p>
                   </div>
                   <div
                     role="group"
-                    aria-label="Tamaño de letra"
+                    aria-label={t('settings.fontSize')}
                     className="inline-flex shrink-0 items-center rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)]"
                   >
                     <button
                       type="button"
                       onClick={onDecreaseFontSize}
                       disabled={fontSize <= 14}
-                      aria-label="Reducir tamaño de letra"
+                      aria-label="-"
                       className="inline-flex h-9 w-9 items-center justify-center rounded-l-lg text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:cursor-default disabled:opacity-35 dark:text-zinc-400 dark:hover:bg-[#1A1E26] dark:hover:text-white"
                     >
                       <Minus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -786,7 +953,7 @@ export function SettingsDrawer({
                       type="button"
                       onClick={onIncreaseFontSize}
                       disabled={fontSize >= 26}
-                      aria-label="Aumentar tamaño de letra"
+                      aria-label="+"
                       className="inline-flex h-9 w-9 items-center justify-center rounded-r-lg text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:cursor-default disabled:opacity-35 dark:text-zinc-400 dark:hover:bg-[#1A1E26] dark:hover:text-white"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -798,10 +965,10 @@ export function SettingsDrawer({
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                      Efecto borroso del historial
+                      {t('settings.focusBlur')}
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Atenúa líneas anteriores y deja espacio de lectura claro.
+                      {t('settings.focusBlurDesc')}
                     </p>
                   </div>
                   <button
@@ -812,7 +979,7 @@ export function SettingsDrawer({
                     className="inline-flex shrink-0 items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 rounded-lg dark:focus-visible:ring-offset-[#13161B]"
                   >
                     <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                      {focusBlurEnabled ? 'Sí' : 'No'}
+                      {focusBlurEnabled ? t('settings.yes') : t('settings.no')}
                     </span>
                     <span
                       aria-hidden="true"
@@ -835,10 +1002,10 @@ export function SettingsDrawer({
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                      Contexto en vivo
+                      {t('settings.liveContext')}
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Usa la conversación actual y muestra la hoja inferior de contexto.
+                      {t('settings.liveContextDesc')}
                     </p>
                   </div>
                   <button
@@ -849,7 +1016,7 @@ export function SettingsDrawer({
                     className="inline-flex shrink-0 items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 rounded-lg dark:focus-visible:ring-offset-[#13161B]"
                   >
                     <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                      {useLiveContext ? 'Sí' : 'No'}
+                      {useLiveContext ? t('settings.yes') : t('settings.no')}
                     </span>
                     <span
                       aria-hidden="true"
@@ -874,16 +1041,16 @@ export function SettingsDrawer({
               <div className="flex items-center gap-2">
                 <Palette className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
                 <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
-                  Tema visual
+                  {t('settings.visualTheme')}
                 </h3>
               </div>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Personaliza la apariencia completa del traductor, los menús y los reportes.
+                {t('settings.visualThemeDesc')}
               </p>
 
               <div
                 role="radiogroup"
-                aria-label="Seleccionar tema visual"
+                aria-label={t('settings.visualTheme')}
                 className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
               >
                 {THEME_PRESETS.map((preset) => {
@@ -949,16 +1116,13 @@ export function SettingsDrawer({
         </div>
 
         {/* Footer */}
-        <footer className="flex shrink-0 items-center justify-between border-t border-[var(--app-border)] px-6 py-3.5">
-          <span className="text-xs text-zinc-500 dark:text-zinc-400">
-            Los cambios se guardan y aplican al instante.
-          </span>
+        <footer className="flex shrink-0 items-center justify-end border-t border-[var(--app-border)] px-6 py-3.5">
           <button
             type="button"
             onClick={onClose}
             className="inline-flex min-h-[38px] items-center justify-center rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:ring-offset-[#13161B]"
           >
-            Listo
+            {t('settings.done')}
           </button>
         </footer>
       </aside>

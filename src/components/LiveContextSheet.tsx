@@ -7,6 +7,7 @@ import {
   MessageSquareText,
   RotateCcw,
 } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import type { LiveConversationContext } from '../types';
 
 interface LiveContextSheetProps {
@@ -35,6 +36,7 @@ export function LiveContextSheet({
   isAnyListening,
   onClearContext,
 }: LiveContextSheetProps) {
+  const { t } = useI18n();
   const [minimized, setMinimized] = useState<boolean>(() => loadMinimizedPref());
   const [offset, setOffset] = useState<SheetOffset>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -125,12 +127,14 @@ export function LiveContextSheet({
   };
 
   const turnLabel =
-    context.turnCount === 1 ? '1 frase' : `${context.turnCount} frases`;
+    context.turnCount === 1
+      ? t('context.onePhrase')
+      : t('context.manyPhrases', { count: context.turnCount });
 
   return (
     <aside
       ref={sheetRef}
-      aria-label="Hoja de contexto en vivo"
+      aria-label={t('context.title')}
       style={{
         transform: `translate3d(calc(-50% + ${offset.x}px), ${offset.y}px, 0)`,
       }}
@@ -147,7 +151,6 @@ export function LiveContextSheet({
         onPointerUp={handleDragEnd}
         onPointerCancel={handleDragEnd}
         onDoubleClick={resetPosition}
-        title="Arrastra para mover la hoja de contexto (doble clic para centrar abajo)"
         className={`flex touch-none select-none items-center justify-between gap-3 px-3.5 py-2 ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         } ${
@@ -164,13 +167,18 @@ export function LiveContextSheet({
             aria-hidden="true"
           />
           <span className="shrink-0 font-semibold text-zinc-900 dark:text-zinc-100">
-            Contexto en vivo
+            {t('context.title')}
           </span>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
             ·
           </span>
           <span className="truncate font-medium text-zinc-600 dark:text-zinc-300">
-            {context.topic || (context.turnCount > 0 ? turnLabel : isAnyListening ? 'Escuchando…' : 'Activo')}
+            {context.topic ||
+              (context.turnCount > 0
+                ? turnLabel
+                : isAnyListening
+                  ? t('transcript.listening')
+                  : t('context.active'))}
           </span>
           {!minimized && context.topic && context.turnCount > 0 && (
             <>
@@ -189,8 +197,6 @@ export function LiveContextSheet({
             <button
               type="button"
               onClick={resetPosition}
-              title="Volver a centrar abajo"
-              aria-label="Volver a centrar abajo"
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-500 dark:hover:bg-[#1E232D] dark:hover:text-zinc-100"
             >
               <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
@@ -200,30 +206,27 @@ export function LiveContextSheet({
             <button
               type="button"
               onClick={onClearContext}
-              title="Reiniciar memoria de contexto al cambiar de llamada"
               className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-400 dark:hover:bg-[#1E232D] dark:hover:text-zinc-100"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              <span className="hidden sm:inline">Reiniciar</span>
+              <span className="hidden sm:inline">{t('context.reset')}</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setMinimized((prev) => !prev)}
             aria-expanded={!minimized}
-            aria-label={minimized ? 'Expandir hoja de contexto' : 'Minimizar hoja de contexto'}
-            title={minimized ? 'Expandir contexto en vivo' : 'Minimizar contexto en vivo'}
             className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-300 dark:hover:bg-[#1E232D] dark:hover:text-white"
           >
             {minimized ? (
               <>
                 <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Abrir</span>
+                <span>{t('context.open')}</span>
               </>
             ) : (
               <>
                 <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Minimizar</span>
+                <span>{t('context.minimize')}</span>
               </>
             )}
           </button>
@@ -235,20 +238,17 @@ export function LiveContextSheet({
         <div className="space-y-1.5 px-4 py-2.5 text-xs">
           {context.turnCount === 0 ? (
             <p className="leading-relaxed text-zinc-500 dark:text-zinc-400">
-              {isAnyListening
-                ? 'Escuchando la transcripción en vivo para captar tema, roles y términos clave automáticamente.'
-                : 'Activa Pantalla o Micrófono. Esta hoja irá resumiendo el tema y los términos clave en vivo.'}
+              {isAnyListening ? t('context.listeningDesc') : t('context.idleDesc')}
             </p>
           ) : (
             <>
               <p className="leading-relaxed text-zinc-700 dark:text-zinc-200">
-                {context.summary ||
-                  'Recopilando contexto de la conversación en vivo para mantener coherencia en términos y pronombres…'}
+                {context.summary || t('context.gathering')}
               </p>
               {context.keyTerms.length > 0 && (
                 <p className="text-zinc-500 dark:text-zinc-400">
                   <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                    Términos clave
+                    {t('context.keyTerms')}
                   </span>
                   <span aria-hidden="true" className="mx-1.5 text-zinc-300 dark:text-zinc-700">
                     ·

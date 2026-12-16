@@ -60,18 +60,20 @@ service cloud.firestore {
 
     function isValidManagedAccount(data) {
       return data.keys().hasAll([
-          'username', 'role', 'canUsePractice', 'canChangeAsrEngine',
-          'active', 'passwordHash', 'ownerUid', 'createdAt', 'updatedAt'
+          'username', 'role', 'canUsePractice', 'canChangeAsrEngine', 'canChangeTranslationEngine',
+          'canUseOriginalTranslationMode', 'active', 'passwordHash', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'username', 'role', 'canUsePractice', 'canChangeAsrEngine',
-          'active', 'passwordHash', 'ownerUid', 'createdAt', 'updatedAt'
+          'username', 'role', 'canUsePractice', 'canChangeAsrEngine', 'canChangeTranslationEngine',
+          'canUseOriginalTranslationMode', 'active', 'passwordHash', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         data.username is string && data.username.size() >= 2 && data.username.size() <= 32 &&
         data.username.matches('^[A-Za-z0-9_.-]+$') &&
         data.role is string && (data.role == 'admin' || data.role == 'user') &&
         data.canUsePractice is bool &&
         data.canChangeAsrEngine is bool &&
+        data.canChangeTranslationEngine is bool &&
+        data.canUseOriginalTranslationMode is bool &&
         data.active is bool &&
         data.passwordHash is string && data.passwordHash.size() <= 256 &&
         data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
@@ -154,8 +156,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'role', 'canUsePractice', 'canChangeAsrEngine',
-          'active', 'passwordHash', 'updatedAt'
+          'username', 'role', 'canUsePractice', 'canChangeAsrEngine', 'canChangeTranslationEngine',
+          'canUseOriginalTranslationMode', 'active', 'passwordHash', 'updatedAt'
         ]);
       allow delete: if isSignedIn() &&
         isValidId(accountId) &&

@@ -1,7 +1,9 @@
-import { LogOut, Moon, Sun, UserRound } from 'lucide-react';
+import { LogOut, Moon, Sun } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import { getThemeDefinition } from '../lib/themes';
 import type { AppUser, ThemeMode } from '../types';
 import { BrandLogo } from './BrandLogo';
+import { UserAvatar } from './UserAvatar';
 
 export type AppView = 'translator' | 'glossary' | 'training' | 'reports' | 'admin';
 
@@ -14,6 +16,7 @@ interface TopBarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   currentUser: AppUser;
+  onOpenAccount: () => void;
   onLogout: () => void;
 }
 
@@ -26,11 +29,14 @@ export function TopBar({
   theme,
   onToggleTheme,
   currentUser,
+  onOpenAccount,
   onLogout,
 }: TopBarProps) {
+  const { t } = useI18n();
   const activeTheme = getThemeDefinition(theme);
   const isAdmin = currentUser.role === 'admin';
   const canUsePractice = isAdmin || currentUser.canUsePractice;
+  const unreadNotificationCount = (currentUser.notifications ?? []).filter((n) => !n.read).length;
 
   return (
     <header
@@ -67,7 +73,7 @@ export function TopBar({
                 : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
             }`}
           >
-            Traductor
+            {t('nav.translator')}
             {activeView === 'translator' && (
               <span
                 aria-hidden="true"
@@ -86,10 +92,9 @@ export function TopBar({
                 : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
             }`}
           >
-            <span>Glosario</span>
+            <span>{t('nav.glossary')}</span>
             {isAdmin && pendingGlossaryCount > 0 ? (
               <span
-                title={`${pendingGlossaryCount} pendientes de aprobación`}
                 className="font-mono text-xs font-semibold tabular-nums text-amber-600 dark:text-amber-400"
               >
                 · {pendingGlossaryCount}
@@ -118,7 +123,7 @@ export function TopBar({
                   : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
               }`}
             >
-              <span>Practice Mode</span>
+              <span>{t('nav.practice')}</span>
               {vocabCount > 0 && (
                 <span className="font-mono text-xs tabular-nums text-zinc-400 dark:text-zinc-500">
                   · {vocabCount}
@@ -143,7 +148,7 @@ export function TopBar({
                 : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
             }`}
           >
-            Reportes
+            {t('nav.reports')}
             {activeView === 'reports' && (
               <span
                 aria-hidden="true"
@@ -163,7 +168,7 @@ export function TopBar({
                   : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
               }`}
             >
-              Cuentas
+              {t('nav.accounts')}
               {activeView === 'admin' && (
                 <span
                   aria-hidden="true"
@@ -179,12 +184,8 @@ export function TopBar({
           <button
             type="button"
             onClick={onToggleTheme}
-            title={`Tema actual: ${activeTheme.name} (más temas en Ajustes)`}
-            aria-label={
-              activeTheme.isDark
-                ? `Tema ${activeTheme.name}. Cambiar a modo claro`
-                : `Tema ${activeTheme.name}. Cambiar a modo oscuro`
-            }
+            title={t('nav.themeTitle', { theme: activeTheme.name })}
+            aria-label={t('nav.themeTitle', { theme: activeTheme.name })}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors duration-150 hover:border-[var(--app-border-strong)] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-300 dark:hover:text-white"
           >
             <span
@@ -205,28 +206,34 @@ export function TopBar({
             className="hidden h-5 w-px bg-[var(--app-border)] md:block"
           />
 
-          <div
-            title={isAdmin ? `Administrador: ${currentUser.username}` : `Usuario: ${currentUser.username}`}
-            className="hidden items-center gap-2 px-1.5 md:inline-flex"
+          <button
+            type="button"
+            onClick={onOpenAccount}
+            title={`${isAdmin ? t('nav.adminRole') : t('nav.userRole')}: ${currentUser.username}`}
+            aria-label={`${currentUser.username}${unreadNotificationCount > 0 ? ` (${unreadNotificationCount})` : ''}`}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-lg border border-transparent px-1.5 py-1 transition-colors hover:border-[var(--app-border)] hover:bg-[var(--app-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
           >
-            <UserRound
-              className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500"
-              aria-hidden="true"
+            <UserAvatar
+              username={currentUser.username}
+              displayName={currentUser.displayName}
+              avatarDataUrl={currentUser.avatarDataUrl}
+              size="sm"
+              unreadCount={unreadNotificationCount}
             />
-            <span className="font-display text-[13px] font-semibold tracking-[0.06em] text-zinc-800 dark:text-zinc-100">
+            <span className="hidden font-display text-[13px] font-semibold tracking-[0.06em] text-zinc-800 dark:text-zinc-100 md:inline">
               {currentUser.username}
             </span>
-          </div>
+          </button>
 
           <button
             type="button"
             onClick={onLogout}
-            title="Cerrar sesión"
-            aria-label="Cerrar sesión"
+            title={t('nav.logoutTitle')}
+            aria-label={t('nav.logoutTitle')}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:border-red-300 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:text-zinc-400 dark:hover:border-red-800 dark:hover:text-red-400"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Salir</span>
+            <span className="hidden sm:inline">{t('nav.logout')}</span>
           </button>
         </div>
       </div>

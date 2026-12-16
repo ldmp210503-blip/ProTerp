@@ -29,13 +29,27 @@ import {
   signInAdminFirebase,
   signOutAdminFirebase,
 } from '../lib/firestoreSync';
-import type { AdminUserSummary, AppUser, DailyUsageReport } from '../types';
+import { AdminEngineGuide } from './AdminEngineGuide';
+import { UserAvatar } from './UserAvatar';
+import type {
+  AdminUserSummary,
+  AppUser,
+  DailyUsageReport,
+  TranscriptionEngine,
+  TranslationEngine,
+} from '../types';
 
 type UsageRange = 'daily' | 'weekly' | 'monthly';
 
 interface AdminViewProps {
   currentUser: AppUser;
   todayKey: string;
+  activeAsrEngine: TranscriptionEngine;
+  activeTranslationEngine: TranslationEngine;
+  hasKrispKey: boolean;
+  onlineUserIds?: string[] | null;
+  onChangeAsrEngine: (engine: TranscriptionEngine) => void;
+  onChangeTranslationEngine: (engine: TranslationEngine) => void;
 }
 
 function formatDuration(totalSeconds: number): string {
@@ -120,7 +134,16 @@ function generateReadablePassword(): string {
   return out;
 }
 
-export function AdminView({ currentUser, todayKey }: AdminViewProps) {
+export function AdminView({
+  currentUser,
+  todayKey,
+  activeAsrEngine,
+  activeTranslationEngine,
+  hasKrispKey,
+  onlineUserIds,
+  onChangeAsrEngine,
+  onChangeTranslationEngine,
+}: AdminViewProps) {
   const [items, setItems] = useState<AdminUserSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [range, setRange] = useState<UsageRange>('daily');
@@ -132,6 +155,8 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
   const [newPassword, setNewPassword] = useState('');
   const [newCanPractice, setNewCanPractice] = useState(false);
   const [newCanAsr, setNewCanAsr] = useState(false);
+  const [newCanTranslation, setNewCanTranslation] = useState(false);
+  const [newCanOriginalTranslation, setNewCanOriginalTranslation] = useState(false);
   const [creating, setCreating] = useState(false);
 
   // One-time credential banner shown right after admin creates or resets a password
@@ -144,7 +169,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
   const [editingPassId, setEditingPassId] = useState<string | null>(null);
   const [editingPassValue, setEditingPassValue] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
 
   // Firebase Admin Cloud Sync state
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -183,20 +208,51 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
     void loadUsers();
   }, [loadUsers]);
 
+  // Keep admin's own profile photo/name in sync immediately when edited
+  useEffect(() => {
+    setItems((prev) =>
+      prev.map((item) =>
+        item.user.id === currentUser.id
+          ? {
+              ...item,
+              user: {
+                ...item.user,
+                displayName: currentUser.displayName,
+                avatarDataUrl: currentUser.avatarDataUrl,
+              },
+            }
+          : item
+      )
+    );
+  }, [currentUser.id, currentUser.displayName, currentUser.avatarDataUrl]);
+
   const allowedDates = useMemo(() => {
     const days = range === 'daily' ? 1 : range === 'weekly' ? 7 : 30;
     return buildRecentDateSet(todayKey, days);
   }, [todayKey, range]);
 
+  const onlineSet = useMemo(
+    () => (Array.isArray(onlineUserIds) ? new Set(onlineUserIds) : null),
+    [onlineUserIds]
+  );
+
   const enrichedUsers = useMemo(() => {
-    return items.map((entry) => ({
-      ...entry,
-      summary: summarizeUserReports(entry.dailyReports, allowedDates),
-    }));
-  }, [items, allowedDates]);
+    return items.map((entry) => {
+      const liveOnline = !entry.user.active
+        ? false
+        : onlineSet
+          ? onlineSet.has(entry.user.id)
+          : Boolean(entry.isOnline);
+      return {
+        ...entry,
+        isOnline: liveOnline,
+        summary: summarizeUserReports(entry.dailyReports, allowedDates),
+      };
+    });
+  }, [items, allowedDates, onlineSet]);
 
   const teamTotals = useMemo(() => {
-    let activeAccounts = 0;
+    let onlineAccounts = 0;
     let totalAppSeconds = 0;
     let totalScreenSeconds = 0;
     let totalMicSeconds = 0;
@@ -204,7 +260,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
     let totalUntranslated = 0;
 
     for (const item of enrichedUsers) {
-      if (item.user.active) activeAccounts += 1;
+      if (item.isOnline) onlineAccounts += 1;
       totalAppSeconds += item.summary.appSeconds;
       totalScreenSeconds += item.summary.screenSeconds;
       totalMicSeconds += item.summary.micSeconds;
@@ -214,7 +270,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
 
     return {
       totalAccounts: enrichedUsers.length,
-      activeAccounts,
+      onlineAccounts,
       totalAppSeconds,
       totalScreenSeconds,
       totalMicSeconds,
@@ -243,6 +299,8 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
           password: cleanPass,
           canUsePractice: newCanPractice,
           canChangeAsrEngine: newCanAsr,
+          canChangeTranslationEngine: newCanTranslation,
+          canUseOriginalTranslationMode: newCanOriginalTranslation,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -260,6 +318,8 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
       setNewPassword('');
       setNewCanPractice(false);
       setNewCanAsr(false);
+      setNewCanTranslation(false);
+      setNewCanOriginalTranslation(false);
       await loadUsers();
     } catch {
       setError('Error de red al crear la cuenta.');
@@ -273,12 +333,16 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
     updates: {
       canUsePractice?: boolean;
       canChangeAsrEngine?: boolean;
+      canChangeTranslationEngine?: boolean;
+      canUseOriginalTranslationMode?: boolean;
       active?: boolean;
       password?: string;
     },
+    actionScope: string,
     usernameForBanner?: string
   ) => {
-    setBusyUserId(accountId);
+    const key = `${accountId}:${actionScope}`;
+    setBusyActionKey(key);
     setError(null);
     try {
       const res = await authFetch(`/api/admin/users/${encodeURIComponent(accountId)}`, {
@@ -310,12 +374,13 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
     } catch {
       setError('No se pudo guardar el cambio.');
     } finally {
-      setBusyUserId(null);
+      setBusyActionKey((curr) => (curr === key ? null : curr));
     }
   };
 
   const handleDeleteUser = async (accountId: string) => {
-    setBusyUserId(accountId);
+    const key = `${accountId}:delete`;
+    setBusyActionKey(key);
     setError(null);
     try {
       const res = await authFetch(`/api/admin/users/${encodeURIComponent(accountId)}`, {
@@ -331,7 +396,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
     } catch {
       setError('Error de red al eliminar la cuenta.');
     } finally {
-      setBusyUserId(null);
+      setBusyActionKey((curr) => (curr === key ? null : curr));
     }
   };
 
@@ -532,13 +597,21 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
           <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
             <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
               <span>Cuentas activas</span>
-              <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             </div>
             <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-zinc-950 dark:text-white">
-              {teamTotals.activeAccounts} / {teamTotals.totalAccounts}
+              {teamTotals.onlineAccounts} / {teamTotals.totalAccounts}
             </div>
-            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Creadas por administrador
+            <p className="mt-1 flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full ${
+                  teamTotals.onlineAccounts > 0
+                    ? 'bg-emerald-500'
+                    : 'bg-zinc-300 dark:bg-zinc-600'
+                }`}
+              />
+              <span>En uso ahora (tiempo real)</span>
             </p>
           </div>
 
@@ -667,7 +740,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                   onChange={(e) => setNewCanPractice(e.target.checked)}
                   className="h-4 w-4 rounded border-zinc-300 accent-blue-600"
                 />
-                <span>Permitir acceso a Practice Mode</span>
+                <span>Permitir Modo Práctica</span>
               </label>
 
               <label className="inline-flex cursor-pointer items-center gap-2">
@@ -677,7 +750,27 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                   onChange={(e) => setNewCanAsr(e.target.checked)}
                   className="h-4 w-4 rounded border-zinc-300 accent-blue-600"
                 />
-                <span>Permitir elegir motor de transcripción</span>
+                <span>Permitir cambiar motor de transcripción</span>
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={newCanTranslation}
+                  onChange={(e) => setNewCanTranslation(e.target.checked)}
+                  className="h-4 w-4 rounded border-zinc-300 accent-blue-600"
+                />
+                <span>Permitir cambiar motor de traducción</span>
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={newCanOriginalTranslation}
+                  onChange={(e) => setNewCanOriginalTranslation(e.target.checked)}
+                  className="h-4 w-4 rounded border-zinc-300 accent-blue-600"
+                />
+                <span>Permitir modo Original / Traducción</span>
               </label>
             </div>
           </form>
@@ -694,7 +787,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                 Usuarios y minutos registrados
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Haz clic en un usuario para desplegar su historial por día. Los permisos se aplican al instante.
+                Haz clic en un usuario para desplegar su historial por día. Los permisos se aplican en tiempo real.
               </p>
             </div>
             <span className="font-mono text-xs tabular-nums text-zinc-400 dark:text-zinc-500">
@@ -703,7 +796,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[1180px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--app-border)] bg-[var(--app-bg)] text-[11px] font-semibold uppercase tracking-[0.05em] text-zinc-500 dark:text-zinc-400">
                   <th className="px-5 py-2.5">Usuario</th>
@@ -711,16 +804,25 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                   <th className="px-3 py-2.5 text-right">Pantalla</th>
                   <th className="px-3 py-2.5 text-right">Micrófono</th>
                   <th className="px-3 py-2.5 text-right">Palabras</th>
-                  <th className="px-3 py-2.5 text-center">Practice Mode</th>
+                  <th className="px-3 py-2.5 text-center">Modo Práctica</th>
                   <th className="px-3 py-2.5 text-center">Motor transcripción</th>
+                  <th className="px-3 py-2.5 text-center">Motor traducción</th>
+                  <th className="px-3 py-2.5 text-center">Original / Trad.</th>
                   <th className="px-5 py-2.5 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--app-border)]">
-                {enrichedUsers.map(({ user, summary }) => {
+                {enrichedUsers.map(({ user, isOnline, summary }) => {
                   const isAdminAccount = user.role === 'admin';
                   const isExpanded = expandedUserId === user.id;
-                  const isBusy = busyUserId === user.id;
+                  const isPracticeBusy = busyActionKey === `${user.id}:practice`;
+                  const isAsrBusy = busyActionKey === `${user.id}:asr`;
+                  const isTranslationBusy = busyActionKey === `${user.id}:translation`;
+                  const isOrigTransBusy = busyActionKey === `${user.id}:origtrans`;
+                  const isAccountActionBusy =
+                    busyActionKey === `${user.id}:active` ||
+                    busyActionKey === `${user.id}:password` ||
+                    busyActionKey === `${user.id}:delete`;
                   const isEditingPass = editingPassId === user.id;
                   const isConfirmingDel = confirmDeleteId === user.id;
 
@@ -743,20 +845,60 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                                 aria-hidden="true"
                               />
                             )}
+                            <span className="relative inline-flex shrink-0">
+                              <UserAvatar
+                                username={user.username}
+                                displayName={user.displayName}
+                                avatarDataUrl={user.avatarDataUrl}
+                                size="sm"
+                              />
+                              <span
+                                aria-hidden="true"
+                                title={isOnline ? 'Activo en tiempo real' : 'Desconectado'}
+                                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--app-surface)] ${
+                                  !user.active
+                                    ? 'bg-amber-500'
+                                    : isOnline
+                                      ? 'bg-emerald-500'
+                                      : 'bg-zinc-300 dark:bg-zinc-600'
+                                }`}
+                              />
+                            </span>
                             <div>
-                              <div className="flex items-center gap-2.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="font-display text-sm font-semibold tracking-[0.04em] text-zinc-950 dark:text-white">
                                   {user.username}
                                 </span>
-                                <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                                  · {isAdminAccount ? 'Administrador' : user.active ? 'Activo' : 'Pausado'}
-                                </span>
+                                {isAdminAccount && (
+                                  <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                                    · Administrador
+                                  </span>
+                                )}
+                                {!user.active ? (
+                                  <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                    · Pausado
+                                  </span>
+                                ) : isOnline ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                    <span>·</span>
+                                    <span>Activo</span>
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                                    · Desconectado
+                                  </span>
+                                )}
                                 {!user.hasPassword && (
                                   <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
                                     · Falta asignar clave
                                   </span>
                                 )}
                               </div>
+                              {user.displayName && (
+                                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  {user.displayName}
+                                </p>
+                              )}
                             </div>
                           </button>
                         </td>
@@ -795,7 +937,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                           </div>
                         </td>
 
-                        {/* Practice Mode Permission Toggle */}
+                        {/* 1. Practice Mode Permission Toggle (independent) */}
                         <td className="px-3 py-3 text-center">
                           {isAdminAccount ? (
                             <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
@@ -805,13 +947,17 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                             <button
                               type="button"
                               role="switch"
+                              aria-label={`Modo Práctica para ${user.username}`}
                               aria-checked={user.canUsePractice}
-                              disabled={isBusy}
-                              onClick={() =>
-                                void handleUpdateUser(user.id, {
-                                  canUsePractice: !user.canUsePractice,
-                                })
-                              }
+                              disabled={isPracticeBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleUpdateUser(
+                                  user.id,
+                                  { canUsePractice: !user.canUsePractice },
+                                  'practice'
+                                );
+                              }}
                               className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
                             >
                               <span
@@ -824,7 +970,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                               >
                                 <span
                                   className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                                    user.canUsePractice ? 'translate-x-4.5' : 'translate-x-1'
+                                    user.canUsePractice ? 'translate-x-4' : 'translate-x-1'
                                   }`}
                                 />
                               </span>
@@ -835,7 +981,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                           )}
                         </td>
 
-                        {/* Transcription Engine Permission Toggle */}
+                        {/* 2. Transcription Engine Permission Toggle (independent) */}
                         <td className="px-3 py-3 text-center">
                           {isAdminAccount ? (
                             <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
@@ -845,13 +991,17 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                             <button
                               type="button"
                               role="switch"
+                              aria-label={`Motor de transcripción para ${user.username}`}
                               aria-checked={user.canChangeAsrEngine}
-                              disabled={isBusy}
-                              onClick={() =>
-                                void handleUpdateUser(user.id, {
-                                  canChangeAsrEngine: !user.canChangeAsrEngine,
-                                })
-                              }
+                              disabled={isAsrBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleUpdateUser(
+                                  user.id,
+                                  { canChangeAsrEngine: !user.canChangeAsrEngine },
+                                  'asr'
+                                );
+                              }}
                               className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
                             >
                               <span
@@ -864,12 +1014,109 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                               >
                                 <span
                                   className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                                    user.canChangeAsrEngine ? 'translate-x-4.5' : 'translate-x-1'
+                                    user.canChangeAsrEngine ? 'translate-x-4' : 'translate-x-1'
                                   }`}
                                 />
                               </span>
                               <span className="text-[11px] text-zinc-600 dark:text-zinc-300">
                                 {user.canChangeAsrEngine ? 'Sí' : 'No'}
+                              </span>
+                            </button>
+                          )}
+                        </td>
+
+                        {/* 3. Translation Engine Permission Toggle (independent) */}
+                        <td className="px-3 py-3 text-center">
+                          {isAdminAccount ? (
+                            <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                              Siempre activo
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-label={`Motor de traducción para ${user.username}`}
+                              aria-checked={user.canChangeTranslationEngine}
+                              disabled={isTranslationBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleUpdateUser(
+                                  user.id,
+                                  {
+                                    canChangeTranslationEngine: !user.canChangeTranslationEngine,
+                                  },
+                                  'translation'
+                                );
+                              }}
+                              className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                                  user.canChangeTranslationEngine
+                                    ? 'bg-blue-700 dark:bg-blue-600'
+                                    : 'bg-zinc-300 dark:bg-zinc-700'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                    user.canChangeTranslationEngine
+                                      ? 'translate-x-4'
+                                      : 'translate-x-1'
+                                  }`}
+                                />
+                              </span>
+                              <span className="text-[11px] text-zinc-600 dark:text-zinc-300">
+                                {user.canChangeTranslationEngine ? 'Sí' : 'No'}
+                              </span>
+                            </button>
+                          )}
+                        </td>
+
+                        {/* 4. Original / Translation Column Mode Toggle (independent, real-time) */}
+                        <td className="px-3 py-3 text-center">
+                          {isAdminAccount ? (
+                            <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                              Siempre activo
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-label={`Modo Original y Traducción para ${user.username}`}
+                              aria-checked={user.canUseOriginalTranslationMode}
+                              disabled={isOrigTransBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleUpdateUser(
+                                  user.id,
+                                  {
+                                    canUseOriginalTranslationMode:
+                                      !user.canUseOriginalTranslationMode,
+                                  },
+                                  'origtrans'
+                                );
+                              }}
+                              className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                                  user.canUseOriginalTranslationMode
+                                    ? 'bg-blue-700 dark:bg-blue-600'
+                                    : 'bg-zinc-300 dark:bg-zinc-700'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                    user.canUseOriginalTranslationMode
+                                      ? 'translate-x-4'
+                                      : 'translate-x-1'
+                                  }`}
+                                />
+                              </span>
+                              <span className="text-[11px] text-zinc-600 dark:text-zinc-300">
+                                {user.canUseOriginalTranslationMode ? 'Sí' : 'No'}
                               </span>
                             </button>
                           )}
@@ -894,9 +1141,13 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                             {!isAdminAccount && (
                               <button
                                 type="button"
-                                disabled={isBusy}
+                                disabled={isAccountActionBusy}
                                 onClick={() =>
-                                  void handleUpdateUser(user.id, { active: !user.active })
+                                  void handleUpdateUser(
+                                    user.id,
+                                    { active: !user.active },
+                                    'active'
+                                  )
                                 }
                                 className="inline-flex min-h-[30px] items-center rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:border-[var(--app-border-strong)] hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white"
                               >
@@ -909,7 +1160,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                                 <span className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 px-2 py-1 dark:border-red-900/60 dark:bg-red-950/40">
                                   <button
                                     type="button"
-                                    disabled={isBusy}
+                                    disabled={isAccountActionBusy}
                                     onClick={() => void handleDeleteUser(user.id)}
                                     className="font-semibold text-red-700 hover:underline dark:text-red-300"
                                   >
@@ -944,7 +1195,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                       {/* Inline Password Reset Row */}
                       {isEditingPass && (
                         <tr className="bg-[var(--app-bg)]">
-                          <td colSpan={8} className="px-5 py-3">
+                          <td colSpan={10} className="px-5 py-3">
                             <div className="flex flex-wrap items-center gap-2.5">
                               <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
                                 Nueva contraseña para <strong>{user.username}</strong>:
@@ -965,11 +1216,12 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                               </button>
                               <button
                                 type="button"
-                                disabled={isBusy || editingPassValue.trim().length < 6}
+                                disabled={isAccountActionBusy || editingPassValue.trim().length < 6}
                                 onClick={() =>
                                   void handleUpdateUser(
                                     user.id,
                                     { password: editingPassValue.trim() },
+                                    'password',
                                     user.username
                                   )
                                 }
@@ -995,7 +1247,7 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
                       {/* Expanded Daily Usage Breakdown for this user */}
                       {isExpanded && (
                         <tr className="bg-[var(--app-bg)]">
-                          <td colSpan={8} className="px-8 py-4">
+                          <td colSpan={10} className="px-8 py-4">
                             <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
                               Desglose diario de {user.username} ({range === 'daily' ? 'Hoy' : range === 'weekly' ? 'Últimos 7 días' : 'Últimos 30 días'})
                             </div>
@@ -1053,6 +1305,16 @@ export function AdminView({ currentUser, todayKey }: AdminViewProps) {
             </table>
           </div>
         </section>
+
+        {/* Admin Engine Control, Credit Consumption & Research Accuracy Guide */}
+        <AdminEngineGuide
+          activeAsr={activeAsrEngine}
+          activeTranslation={activeTranslationEngine}
+          hasKrispKey={hasKrispKey}
+          onSelectAsr={onChangeAsrEngine}
+          onSelectTranslation={onChangeTranslationEngine}
+          collapsible={false}
+        />
 
         {/* Firebase Firestore Cloud Backup & Sync Bar */}
         <section

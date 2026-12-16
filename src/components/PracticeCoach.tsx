@@ -3,6 +3,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Eye,
+  EyeOff,
   Headphones,
   Loader2,
   Mic,
@@ -14,12 +16,16 @@ import {
   Volume2,
 } from 'lucide-react';
 import { usePracticeAgent } from '../hooks/usePracticeAgent';
+import { useI18n } from '../lib/i18n';
+import { LANGUAGE_PAIR_OPTIONS, getLangMeta, getPairMeta } from '../lib/languagePairs';
+import { PRESET_CATEGORIES, PRESET_SCENARIOS } from '../lib/practiceScenarios';
+import { loadHidePracticePresets, saveHidePracticePresets } from '../lib/storage';
 import { RetryAlert } from './RetryAlert';
 import type {
+  DetectedLanguage,
   LanguagePair,
   PracticeDirection,
   PracticeLevel,
-  PracticeModeKind,
   PracticeSessionConfig,
   PracticeVoiceName,
   VocabItem,
@@ -33,79 +39,35 @@ interface PracticeCoachProps {
   onSaveVocab: (item: Omit<VocabItem, 'id'>) => void;
 }
 
-interface PresetScenario {
-  id: string;
-  category: string;
-  title: string;
-  preview: string;
-  mode: PracticeModeKind;
-  prompt: string;
-  defaultTurns: number;
+interface BrowserSpeechRecognitionEvent {
+  results: {
+    [index: number]: {
+      [index: number]: { transcript: string };
+    };
+    length: number;
+  };
 }
 
-const PRESET_SCENARIOS: PresetScenario[] = [
-  {
-    id: 'gastro-dr-dan',
-    category: 'Médico',
-    title: 'Gastroenterología · Dr. Dan',
-    preview:
-      '«Hello, I’m Dr. Dan, I’ll be helping you in gastroenterology today…» — consulta, síntomas y seguimiento.',
-    mode: 'scenario',
-    prompt:
-      'Roleplay a realistic gastroenterology consultation. Start as Dr. Dan introducing yourself ("Hello, I am Dr. Dan, I will be helping you in gastroenterology today" or equivalent in the chosen language). Cover chief complaint (stomach pain/reflux), symptom duration, diet/medications, endoscopy explanation, and follow-up plan.',
-    defaultTurns: 6,
-  },
-  {
-    id: 'er-triage',
-    category: 'Médico',
-    title: 'Urgencias · Triage',
-    preview: 'Evaluación inicial: nivel de dolor, alergias, medicamentos actuales y signos de alerta.',
-    mode: 'scenario',
-    prompt:
-      'Roleplay an emergency room triage intake between a triage nurse and a patient with acute symptoms. Cover pain scale, onset time, known allergies, current prescriptions, and next steps.',
-    defaultTurns: 6,
-  },
-  {
-    id: 'pharmacy-rx',
-    category: 'Farmacia',
-    title: 'Farmacia y Dosificación',
-    preview: 'Indicaciones de receta, horarios de toma, efectos secundarios y precauciones.',
-    mode: 'scenario',
-    prompt:
-      'Roleplay a pharmacist counseling a patient picking up a new antibiotic and stomach protector. Cover dosage schedule, taking with food, common side effects, and when to call the doctor.',
-    defaultTurns: 6,
-  },
-  {
-    id: 'insurance-support',
-    category: 'Servicios',
-    title: 'Seguro Médico · Cobertura',
-    preview: 'Verificación de póliza, copago, deducible y autorización previa para un estudio.',
-    mode: 'scenario',
-    prompt:
-      'Roleplay a health insurance member services call about prior authorization for an ultrasound, copay amount, in-network clinic options, and claim reference number.',
-    defaultTurns: 6,
-  },
-  {
-    id: 'legal-intake',
-    category: 'Legal',
-    title: 'Entrevista Legal / Inmigración',
-    preview: 'Verificación de identidad, fechas de entrada, documentos y aclaraciones formales.',
-    mode: 'scenario',
-    prompt:
-      'Roleplay a formal legal intake interview with accurate register. Cover identity confirmation, address history, hearing date notice, supporting documents, and oath reminder.',
-    defaultTurns: 6,
-  },
-  {
-    id: 'rapid-drills',
-    category: 'Agilidad',
-    title: 'Frases Sueltas · Entrenamiento Rápido',
-    preview: 'Oraciones cortas e independientes para practicar retención, precisión y rapidez.',
-    mode: 'drills',
-    prompt:
-      'Deliver varied standalone consecutive interpreting sentences mixing healthcare, customer service, and everyday professional situations, increasing slightly in precision.',
-    defaultTurns: 8,
-  },
-];
+interface BrowserSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  continuous: boolean;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => BrowserSpeechRecognition;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
 
 const VOICE_OPTIONS: Array<{ id: PracticeVoiceName; label: string }> = [
   { id: 'Zephyr', label: 'Zephyr' },
@@ -127,8 +89,12 @@ export function PracticeCoach({
   onBeforeStartMic,
   onSaveVocab,
 }: PracticeCoachProps) {
+  const { locale, t, pairLabel } = useI18n();
   const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_SCENARIOS[0].id);
   const [customTopic, setCustomTopic] = useState('');
+  const [hidePresets, setHidePresets] = useState<boolean>(() => loadHidePracticePresets());
+  const [selectedCategory, setSelectedCategory] = useState<string>('Todos');
+  const [isDictatingTopic, setIsDictatingTopic] = useState(false);
   const [direction, setDirection] = useState<PracticeDirection>('alternating');
   const [level, setLevel] = useState<PracticeLevel>('intermediate');
   const [voiceName, setVoiceName] = useState<PracticeVoiceName>('Zephyr');
@@ -136,18 +102,101 @@ export function PracticeCoach({
   const [showReviewTranscript, setShowReviewTranscript] = useState(false);
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const dictationRef = useRef<BrowserSpeechRecognition | null>(null);
+
+  const supportsTopicDictation = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
   const agent = usePracticeAgent({
     selectedMicId,
     onBeforeStartMic,
   });
 
-  const foreignCode = activePair === 'pt-es' ? 'PT' : 'EN';
+  const activePairMeta = getPairMeta(activePair);
+  const langACode = getLangMeta(activePairMeta.langA).short;
+  const langBCode = getLangMeta(activePairMeta.langB).short;
 
   const selectedPreset = useMemo(
     () => PRESET_SCENARIOS.find((p) => p.id === selectedPresetId) ?? PRESET_SCENARIOS[0],
     [selectedPresetId]
   );
+
+  const filteredPresets = useMemo(
+    () =>
+      selectedCategory === 'Todos'
+        ? PRESET_SCENARIOS
+        : PRESET_SCENARIOS.filter((p) => p.category === selectedCategory),
+    [selectedCategory]
+  );
+
+  useEffect(() => {
+    return () => {
+      try {
+        dictationRef.current?.stop();
+      } catch {
+        // ignore cleanup errors
+      }
+      dictationRef.current = null;
+    };
+  }, []);
+
+  const handleToggleHidePresets = () => {
+    setHidePresets((prev) => {
+      const next = !prev;
+      saveHidePracticePresets(next);
+      return next;
+    });
+  };
+
+  const handleToggleDictateTopic = () => {
+    if (isDictatingTopic) {
+      try {
+        dictationRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      dictationRef.current = null;
+      setIsDictatingTopic(false);
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+
+    try {
+      const recognition = new Ctor();
+      recognition.lang =
+        locale === 'en' ? 'en-US' : locale === 'pt' ? 'pt-BR' : locale === 'it' ? 'it-IT' : 'es-ES';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      recognition.continuous = false;
+
+      recognition.onresult = (event) => {
+        let spoken = '';
+        for (let i = 0; i < event.results.length; i += 1) {
+          const chunk = event.results[i]?.[0]?.transcript;
+          if (chunk) spoken += `${spoken ? ' ' : ''}${chunk.trim()}`;
+        }
+        if (spoken.trim()) {
+          setCustomTopic(spoken.trim());
+        }
+      };
+      recognition.onerror = () => {
+        setIsDictatingTopic(false);
+        dictationRef.current = null;
+      };
+      recognition.onend = () => {
+        setIsDictatingTopic(false);
+        dictationRef.current = null;
+      };
+
+      dictationRef.current = recognition;
+      setIsDictatingTopic(true);
+      recognition.start();
+    } catch {
+      setIsDictatingTopic(false);
+      dictationRef.current = null;
+    }
+  };
 
   // Keep latest spoken turn visible during active session
   useEffect(() => {
@@ -168,6 +217,22 @@ export function PracticeCoach({
         level,
         voiceName,
         totalTurns: 6,
+        appLocale: locale,
+      };
+    }
+
+    if (hidePresets) {
+      return {
+        pair: activePair,
+        direction,
+        mode: 'scenario',
+        scenarioTitle: t('practice.whatScenario'),
+        scenarioPrompt:
+          'First greet the interpreter briefly and ask what scenario or topic they want to practice today. As soon as they tell you the scenario, immediately roleplay that exact scenario in short realistic consecutive interpreting turns, giving brief feedback after each interpretation.',
+        level,
+        voiceName,
+        totalTurns: 6,
+        appLocale: locale,
       };
     }
 
@@ -180,10 +245,19 @@ export function PracticeCoach({
       level,
       voiceName,
       totalTurns: selectedPreset.defaultTurns,
+      appLocale: locale,
     };
   };
 
   const handleStartPractice = () => {
+    if (isDictatingTopic) {
+      try {
+        dictationRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsDictatingTopic(false);
+    }
     setSavedVocabWords(new Set());
     setShowReviewTranscript(false);
     void agent.startSession(buildConfig());
@@ -192,13 +266,16 @@ export function PracticeCoach({
   const handleRestartSameScenario = () => {
     setSavedVocabWords(new Set());
     setShowReviewTranscript(false);
-    const cfg = agent.activeConfig ?? buildConfig();
+    const cfg: PracticeSessionConfig = {
+      ...(agent.activeConfig ?? buildConfig()),
+      appLocale: locale,
+    };
     void agent.startSession(cfg);
   };
 
   const handleSaveSuggestedWord = (item: {
     word: string;
-    language: 'en' | 'pt' | 'es';
+    language: DetectedLanguage;
     pronunciation: string;
     meaning: string;
     example: string;
@@ -224,10 +301,10 @@ export function PracticeCoach({
       <div className="mt-6 rounded-xl border border-zinc-200 bg-white px-6 py-16 text-center dark:border-[#23272F] dark:bg-[#13161B]">
         <Loader2 className="mx-auto h-6 w-6 animate-spin text-blue-700 dark:text-blue-400" aria-hidden="true" />
         <h2 className="mt-4 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-          Preparando tu feedback final…
+          {t('practice.preparingFeedback')}
         </h2>
         <p className="mt-1.5 text-sm text-zinc-500 dark:text-zinc-400">
-          Revisando precisión, terminología y oportunidades de mejora de tu sesión.
+          {t('practice.preparingFeedbackDesc')}
         </p>
       </div>
     );
@@ -240,11 +317,11 @@ export function PracticeCoach({
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-4 dark:border-[#23272F]">
           <div>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Feedback final · {agent.activeConfig?.scenarioTitle || 'Sesión de práctica'} ·{' '}
+              {t('practice.finalFeedback')} · {agent.activeConfig?.scenarioTitle || t('practice.title')} ·{' '}
               <span className="font-mono tabular-nums">{formatDuration(agent.elapsedSeconds)}</span>
             </p>
             <h2 className="mt-1 font-display text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
-              Resumen de tu interpretación
+              {t('practice.summaryTitle')}
             </h2>
           </div>
 
@@ -255,14 +332,14 @@ export function PracticeCoach({
               className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50 dark:border-[#2A303C] dark:bg-[#13161B] dark:text-zinc-200 dark:hover:bg-[#1C212A]"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Repetir escenario</span>
+              <span>{t('practice.repeatScenario')}</span>
             </button>
             <button
               type="button"
               onClick={agent.clearFeedback}
               className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
             >
-              <span>Nueva práctica</span>
+              <span>{t('practice.newPractice')}</span>
             </button>
           </div>
         </div>
@@ -273,7 +350,7 @@ export function PracticeCoach({
             retryAfterSeconds={agent.feedbackRetryAfter}
             onRetry={agent.retryFeedback}
             retrying={agent.status === 'evaluating'}
-            retryLabel="Reintentar feedback"
+            retryLabel={t('practice.repeat')}
             tone="amber"
           />
         )}
@@ -284,7 +361,7 @@ export function PracticeCoach({
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
               <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-[#23272F] dark:bg-[#13161B] lg:col-span-7">
                 <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Evaluación breve
+                  {t('practice.briefEval')}
                 </h3>
                 <p className="mt-2.5 text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
                   {agent.feedback.summary}
@@ -293,7 +370,7 @@ export function PracticeCoach({
 
               <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-[#23272F] dark:bg-[#13161B] lg:col-span-5">
                 <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Lo que hiciste bien
+                  {t('practice.strengths')}
                 </h3>
                 {agent.feedback.strengths.length > 0 ? (
                   <ul className="mt-2.5 space-y-2 text-sm text-zinc-700 dark:text-zinc-300">
@@ -306,7 +383,7 @@ export function PracticeCoach({
                   </ul>
                 ) : (
                   <p className="mt-2.5 text-xs text-zinc-500 dark:text-zinc-400">
-                    Completa al menos 2 turnos de voz para recibir observaciones detalladas.
+                    {t('practice.strengthsEmpty')}
                   </p>
                 )}
               </div>
@@ -317,7 +394,7 @@ export function PracticeCoach({
               <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-[#23272F] dark:bg-[#13161B]">
                 <div className="border-b border-zinc-200 px-5 py-3.5 dark:border-[#23272F]">
                   <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    Ajustes recomendados
+                    {t('practice.improvements')}
                   </h3>
                 </div>
                 <ul className="divide-y divide-zinc-200/80 dark:divide-[#23272F]">
@@ -325,13 +402,17 @@ export function PracticeCoach({
                     <li key={idx} className="px-5 py-4">
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         <div>
-                          <p className="text-xs text-zinc-500 dark:text-zinc-400">Tu frase</p>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                            {t('practice.yourPhrase')}
+                          </p>
                           <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-300">
                             {item.original}
                           </p>
                         </div>
                         <div>
-                          <p className="text-xs text-blue-700 dark:text-blue-400">Opción más precisa</p>
+                          <p className="text-xs text-blue-700 dark:text-blue-400">
+                            {t('practice.betterOption')}
+                          </p>
                           <p className="mt-1 text-sm font-medium text-zinc-950 dark:text-zinc-100">
                             {item.better}
                           </p>
@@ -349,7 +430,7 @@ export function PracticeCoach({
               <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-[#23272F] dark:bg-[#13161B]">
                 <div className="border-b border-zinc-200 px-5 py-3.5 dark:border-[#23272F]">
                   <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    Términos útiles de esta sesión
+                    {t('practice.usefulTerms')}
                   </h3>
                 </div>
                 <ul className="divide-y divide-zinc-200/80 dark:divide-[#23272F]">
@@ -386,12 +467,12 @@ export function PracticeCoach({
                           {saved ? (
                             <>
                               <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Guardada</span>
+                              <span>{t('practice.saved')}</span>
                             </>
                           ) : (
                             <>
                               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Guardar en vocabulario</span>
+                              <span>{t('practice.saveToVocab')}</span>
                             </>
                           )}
                         </button>
@@ -412,7 +493,7 @@ export function PracticeCoach({
               onClick={() => setShowReviewTranscript((prev) => !prev)}
               className="flex w-full items-center justify-between px-5 py-3.5 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-[#181C23]"
             >
-              <span>Transcripción de la sesión ({agent.turns.length} intervenciones)</span>
+              <span>{t('practice.sessionTranscript', { count: agent.turns.length })}</span>
               {showReviewTranscript ? (
                 <ChevronUp className="h-4 w-4 text-zinc-400" aria-hidden="true" />
               ) : (
@@ -431,7 +512,7 @@ export function PracticeCoach({
                             : 'font-medium text-emerald-700 dark:text-emerald-400'
                         }
                       >
-                        {turn.role === 'agent' ? 'Agente IA' : 'Tú'}
+                        {turn.role === 'agent' ? t('practice.aiAgent') : t('practice.you')}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
@@ -453,12 +534,12 @@ export function PracticeCoach({
   if (isLiveOrConnecting) {
     const activeStatusLabel =
       agent.status === 'connecting'
-        ? 'Conectando con agente de voz…'
+        ? t('practice.connectingAgent')
         : agent.isAiSpeaking
-          ? 'Agente hablando…'
+          ? t('practice.agentSpeaking')
           : agent.isMuted
-            ? 'Micrófono silenciado'
-            : 'Tu turno · Escuchando tu interpretación';
+            ? t('practice.micMuted')
+            : t('practice.yourTurn');
 
     return (
       <div className="mt-6 flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-[#23272F] dark:bg-[#13161B]">
@@ -466,17 +547,20 @@ export function PracticeCoach({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-5 py-4 dark:border-[#23272F]">
           <div className="min-w-0">
             <h2 className="truncate font-display text-base font-semibold text-zinc-950 dark:text-zinc-100">
-              {agent.activeConfig?.scenarioTitle || 'Sesión de práctica'}
+              {agent.activeConfig?.scenarioTitle || t('practice.title')}
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              {agent.activeConfig?.pair === 'pt-es' ? 'Portugués ↔ Español' : 'Inglés ↔ Español'}
+              {pairLabel(agent.activeConfig?.pair ?? activePair)}
               <span aria-hidden="true"> · </span>
-              <span>Voz {agent.activeConfig?.voiceName}</span>
+              <span>{t('practice.voiceLabel', { voice: agent.activeConfig?.voiceName ?? '' })}</span>
               <span aria-hidden="true"> · </span>
               <span className="font-mono tabular-nums">{formatDuration(agent.elapsedSeconds)}</span>
               <span aria-hidden="true"> · </span>
               <span className="font-mono tabular-nums">
-                {userTurnsCount}/{agent.activeConfig?.totalTurns ?? 6} respuestas
+                {t('practice.responsesCount', {
+                  done: userTurnsCount,
+                  total: agent.activeConfig?.totalTurns ?? 6,
+                })}
               </span>
             </p>
           </div>
@@ -513,11 +597,10 @@ export function PracticeCoach({
             <div className="flex h-full flex-col items-center justify-center text-center">
               <Loader2 className="h-5 w-5 animate-spin text-zinc-400" aria-hidden="true" />
               <p className="mt-3 text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                El agente está iniciando el escenario…
+                {t('practice.agentStarting')}
               </p>
               <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
-                Escucha la primera frase y luego interprétala en voz alta. El agente te dará un
-                breve feedback y pasará a la siguiente parte.
+                {t('practice.agentStartingDesc')}
               </p>
             </div>
           ) : (
@@ -537,7 +620,7 @@ export function PracticeCoach({
                             : 'font-medium text-emerald-700 dark:text-emerald-400'
                         }
                       >
-                        {isAgent ? 'Agente IA' : 'Tu interpretación'}
+                        {isAgent ? t('practice.aiAgent') : t('practice.yourInterpretation')}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{turn.timestamp}</span>
@@ -564,7 +647,7 @@ export function PracticeCoach({
           {/* Real microphone input meter */}
           <div className="mb-3.5 flex items-center gap-3">
             <span className="shrink-0 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-              Nivel mic
+              {t('practice.micLevel')}
             </span>
             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-[#23272F]">
               <div
@@ -576,7 +659,6 @@ export function PracticeCoach({
               type="button"
               onClick={() => agent.setAutoPauseMic(!agent.autoPauseMic)}
               aria-pressed={agent.autoPauseMic}
-              title="Evita que el micrófono capte la voz del agente cuando usas altavoces sin audífonos"
               className={`inline-flex min-h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 agent.autoPauseMic
                   ? 'border-zinc-300 bg-white text-zinc-800 dark:border-[#2F3746] dark:bg-[#181C23] dark:text-zinc-200'
@@ -584,7 +666,7 @@ export function PracticeCoach({
               }`}
             >
               <Headphones className="h-3 w-3" aria-hidden="true" />
-              <span>{agent.autoPauseMic ? 'Auto-pausa mic: Sí' : 'Manos libres (audífonos)'}</span>
+              <span>{agent.autoPauseMic ? t('practice.autoPauseYes') : t('practice.handsFree')}</span>
             </button>
           </div>
 
@@ -597,7 +679,7 @@ export function PracticeCoach({
                   className="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
                 >
                   <Mic className="h-4 w-4" aria-hidden="true" />
-                  <span>Hablar ahora</span>
+                  <span>{t('practice.speakNow')}</span>
                 </button>
               ) : (
                 <button
@@ -612,12 +694,12 @@ export function PracticeCoach({
                   {agent.isMuted ? (
                     <>
                       <MicOff className="h-4 w-4" aria-hidden="true" />
-                      <span>Activar micrófono</span>
+                      <span>{t('practice.unmuteMic')}</span>
                     </>
                   ) : (
                     <>
                       <Mic className="h-4 w-4" aria-hidden="true" />
-                      <span>Silenciar mic</span>
+                      <span>{t('practice.muteMic')}</span>
                     </>
                   )}
                 </button>
@@ -630,7 +712,7 @@ export function PracticeCoach({
                 className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-45 dark:border-[#2A303C] dark:bg-[#13161B] dark:text-zinc-200 dark:hover:bg-[#1C212A]"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Repetir</span>
+                <span>{t('practice.repeat')}</span>
               </button>
 
               <button
@@ -640,7 +722,7 @@ export function PracticeCoach({
                 className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-45 dark:border-[#2A303C] dark:bg-[#13161B] dark:text-zinc-200 dark:hover:bg-[#1C212A]"
               >
                 <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Siguiente frase</span>
+                <span>{t('practice.nextPhrase')}</span>
               </button>
             </div>
 
@@ -651,7 +733,7 @@ export function PracticeCoach({
                 className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
               >
                 <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Terminar y ver feedback</span>
+                <span>{t('practice.finishAndFeedback')}</span>
               </button>
             </div>
           </div>
@@ -669,7 +751,7 @@ export function PracticeCoach({
           retryAfterSeconds={agent.errorRetryAfter}
           onRetry={agent.activeConfig ? agent.retryLastSession : undefined}
           onDismiss={agent.dismissError}
-          retryLabel="Reintentar sesión"
+          retryLabel={t('practice.repeat')}
           tone="red"
         />
       )}
@@ -678,51 +760,50 @@ export function PracticeCoach({
       <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-[#23272F] dark:bg-[#13161B]">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
           <div className="md:col-span-3">
-            <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              Idiomas
-            </span>
-            <div
-              role="group"
-              aria-label="Par de idiomas para practicar"
-              className="inline-flex w-full items-center rounded-lg bg-zinc-100 p-0.5 dark:bg-[#0B0D10]"
+            <label
+              htmlFor="practice-language-pair"
+              className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              {(
-                [
-                  { id: 'en-es', label: 'EN ↔ ES' },
-                  { id: 'pt-es', label: 'PT ↔ ES' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onChangePair(opt.id)}
-                  aria-pressed={activePair === opt.id}
-                  className={`min-h-[34px] flex-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                    activePair === opt.id
-                      ? 'bg-white text-zinc-950 shadow-xs dark:bg-[#1E232D] dark:text-white'
-                      : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              {t('practice.availableLanguages')}
+            </label>
+            <div className="relative">
+              <select
+                id="practice-language-pair"
+                value={activePair}
+                onChange={(e) => onChangePair(e.target.value as LanguagePair)}
+                className="h-[38px] w-full appearance-none rounded-lg border border-zinc-200 bg-[#FAFAFA] pl-3 pr-8 text-xs font-medium text-zinc-900 focus-visible:border-blue-600 focus-visible:outline-none dark:border-[#2A303C] dark:bg-[#0B0D10] dark:text-zinc-100"
+              >
+                {LANGUAGE_PAIR_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.id}
+                    value={opt.id}
+                    className="bg-white text-zinc-900 dark:bg-[#13161B] dark:text-zinc-100"
+                  >
+                    {pairLabel(opt.id)}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400"
+                aria-hidden="true"
+              />
             </div>
           </div>
 
           <div className="md:col-span-4">
             <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              Dirección
+              {t('practice.direction')}
             </span>
             <div
               role="group"
-              aria-label="Dirección de interpretación"
+              aria-label={t('practice.direction')}
               className="inline-flex w-full items-center rounded-lg bg-zinc-100 p-0.5 dark:bg-[#0B0D10]"
             >
               {(
                 [
-                  { id: 'alternating', label: 'Alterno' },
-                  { id: 'foreign-to-es', label: `${foreignCode} → ES` },
-                  { id: 'es-to-foreign', label: `ES → ${foreignCode}` },
+                  { id: 'alternating', label: t('practice.alternating') },
+                  { id: 'foreign-to-es', label: `${langACode} → ${langBCode}` },
+                  { id: 'es-to-foreign', label: `${langBCode} → ${langACode}` },
                 ] as const
               ).map((opt) => (
                 <button
@@ -744,18 +825,18 @@ export function PracticeCoach({
 
           <div className="md:col-span-3">
             <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              Nivel
+              {t('practice.level')}
             </span>
             <div
               role="group"
-              aria-label="Nivel de dificultad"
+              aria-label={t('practice.level')}
               className="inline-flex w-full items-center rounded-lg bg-zinc-100 p-0.5 dark:bg-[#0B0D10]"
             >
               {(
                 [
-                  { id: 'basic', label: 'Básico' },
-                  { id: 'intermediate', label: 'Medio' },
-                  { id: 'advanced', label: 'Avanzado' },
+                  { id: 'basic', label: t('practice.levelBasic') },
+                  { id: 'intermediate', label: t('practice.levelMedium') },
+                  { id: 'advanced', label: t('practice.levelAdvanced') },
                 ] as const
               ).map((opt) => (
                 <button
@@ -780,7 +861,7 @@ export function PracticeCoach({
               htmlFor="practice-voice"
               className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              Voz del agente
+              {t('practice.agentVoice')}
             </label>
             <select
               id="practice-voice"
@@ -797,23 +878,55 @@ export function PracticeCoach({
           </div>
         </div>
 
-        {/* Custom Scenario Input + Primary CTA */}
+        {/* Custom Scenario Input + Dictation + Primary CTA */}
         <div className="mt-4 flex flex-col gap-3 border-t border-zinc-200 pt-4 dark:border-[#23272F] sm:flex-row sm:items-end">
           <div className="flex-1">
             <label
               htmlFor="custom-practice-topic"
               className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              Tema o escenario personalizado (opcional)
+              {t('practice.whatScenario')}
             </label>
-            <input
-              id="custom-practice-topic"
-              type="text"
-              value={customTopic}
-              onChange={(e) => setCustomTopic(e.target.value)}
-              placeholder="Ej. Consulta de pediatría, entrevista bancaria, reclamo de vuelo…"
-              className="w-full rounded-lg border border-zinc-200 bg-[#FAFAFA] px-3.5 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus-visible:border-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/20 dark:border-[#2A303C] dark:bg-[#0B0D10] dark:text-zinc-100 dark:placeholder:text-zinc-500"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                id="custom-practice-topic"
+                type="text"
+                value={customTopic}
+                onChange={(e) => setCustomTopic(e.target.value)}
+                placeholder={t('practice.scenarioPlaceholder')}
+                className="w-full rounded-lg border border-zinc-200 bg-[#FAFAFA] px-3.5 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus-visible:border-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/20 dark:border-[#2A303C] dark:bg-[#0B0D10] dark:text-zinc-100 dark:placeholder:text-zinc-500"
+              />
+              {supportsTopicDictation && (
+                <button
+                  type="button"
+                  onClick={handleToggleDictateTopic}
+                  aria-pressed={isDictatingTopic}
+                  title={t('practice.dictate')}
+                  className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                    isDictatingTopic
+                      ? 'border-red-500 bg-red-50 text-red-700 dark:border-red-500/80 dark:bg-red-950/40 dark:text-red-300'
+                      : 'border-zinc-200 bg-[#FAFAFA] text-zinc-700 hover:bg-zinc-100 dark:border-[#2A303C] dark:bg-[#0B0D10] dark:text-zinc-300 dark:hover:bg-[#1C212A]'
+                  }`}
+                >
+                  {isDictatingTopic ? (
+                    <>
+                      <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t('transcript.listening')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t('practice.dictate')}</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+            {hidePresets && !customTopic.trim() && (
+              <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                {t('practice.voiceAskHint')}
+              </p>
+            )}
           </div>
 
           <button
@@ -822,61 +935,127 @@ export function PracticeCoach({
             className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:ring-offset-[#13161B]"
           >
             <Mic className="h-4 w-4" aria-hidden="true" />
-            <span>Iniciar práctica por voz</span>
+            <span>{t('practice.startVoice')}</span>
           </button>
         </div>
       </div>
 
-      {/* Preset Scenarios Grid */}
+      {/* Preset Scenarios Section with Hide / Show Toggle */}
       <div>
-        <div className="mb-3 flex items-baseline justify-between gap-2">
-          <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            Escenarios y frases listos para practicar
-          </h2>
-          <span className="text-xs text-zinc-500 dark:text-zinc-400">
-            El agente habla una frase, escucha tu interpretación, da feedback breve y continúa
-          </span>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {t('practice.presetHeading')} ({PRESET_SCENARIOS.length})
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleHidePresets}
+            aria-expanded={!hidePresets}
+            className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-[#2A303C] dark:bg-[#13161B] dark:text-zinc-300 dark:hover:bg-[#1C212A]"
+          >
+            {hidePresets ? (
+              <>
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t('practice.showPresets', { count: PRESET_SCENARIOS.length })}</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t('practice.hidePresets')}</span>
+              </>
+            )}
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
-          {PRESET_SCENARIOS.map((preset) => {
-            const isSelected = !customTopic.trim() && selectedPresetId === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => {
-                  setSelectedPresetId(preset.id);
-                  setCustomTopic('');
-                }}
-                aria-pressed={isSelected}
-                className={`flex flex-col justify-between rounded-xl border p-4 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                  isSelected
-                    ? 'border-blue-600 bg-blue-50/40 dark:border-blue-500 dark:bg-blue-950/25'
-                    : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/60 dark:border-[#23272F] dark:bg-[#13161B] dark:hover:border-[#323947] dark:hover:bg-[#181C23]'
-                }`}
-              >
-                <div>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    {preset.category}
-                    <span aria-hidden="true"> · </span>
-                    <span className="font-mono tabular-nums">{preset.defaultTurns} turnos</span>
-                  </p>
-                  <h3 className="mt-1 font-display text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                    {preset.title}
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                    {preset.preview}
-                  </p>
-                </div>
+        {hidePresets ? (
+          <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 px-4 py-3.5 text-xs text-zinc-500 dark:border-[#23272F] dark:bg-[#101318] dark:text-zinc-400">
+            Los escenarios predeterminados están ocultos. Escribe o dicta el escenario que quieras practicar arriba, o presiona{' '}
+            <button
+              type="button"
+              onClick={handleToggleHidePresets}
+              className="font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-400"
+            >
+              Mostrar escenarios
+            </button>{' '}
+            cuando necesites ideas.
+          </div>
+        ) : (
+          <>
+            {/* Category Filter Bar */}
+            <div
+              role="group"
+              aria-label="Filtrar escenarios por categoría"
+              className="mb-3.5 flex flex-wrap items-center gap-1.5"
+            >
+              {PRESET_CATEGORIES.map((category) => {
+                const active = selectedCategory === category;
+                const count =
+                  category === 'Todos'
+                    ? PRESET_SCENARIOS.length
+                    : PRESET_SCENARIOS.filter((p) => p.category === category).length;
+                const label = category === 'Todos' ? t('practice.allCategories') : category;
+                return (
+                  <button
+                    key={category}
+                    type="button"
+                    onClick={() => setSelectedCategory(category)}
+                    aria-pressed={active}
+                    className={`min-h-[30px] whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/35 dark:text-blue-300'
+                        : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-[#23272F] dark:bg-[#13161B] dark:text-zinc-400 dark:hover:border-[#323947] dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    {label}{' '}
+                    <span className="font-mono text-[11px] opacity-75 tabular-nums">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
 
-                <div className="mt-3 text-xs font-medium text-blue-700 dark:text-blue-400">
-                  {isSelected ? 'Seleccionado' : 'Elegir escenario'}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+              {filteredPresets.map((preset) => {
+                const isSelected = !customTopic.trim() && selectedPresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPresetId(preset.id);
+                      setCustomTopic('');
+                    }}
+                    aria-pressed={isSelected}
+                    className={`flex flex-col justify-between rounded-xl border p-4 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50/40 dark:border-blue-500 dark:bg-blue-950/25'
+                        : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/60 dark:border-[#23272F] dark:bg-[#13161B] dark:hover:border-[#323947] dark:hover:bg-[#181C23]'
+                    }`}
+                  >
+                    <div>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        {preset.category}
+                        <span aria-hidden="true"> · </span>
+                        <span className="font-mono tabular-nums">{preset.defaultTurns} turnos</span>
+                      </p>
+                      <h3 className="mt-1 font-display text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                        {preset.title}
+                      </h3>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        {preset.preview}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 text-xs font-medium text-blue-700 dark:text-blue-400">
+                      {isSelected ? 'Seleccionado' : 'Elegir escenario'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

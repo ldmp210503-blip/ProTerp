@@ -1,3 +1,4 @@
+import { getLangMeta, getPairMeta, isAToBDirection, isBToADirection } from './languagePairs';
 import type { LanguagePair, TranslationDirection } from '../types';
 
 interface SpeechRecognitionAlternativeLike {
@@ -57,15 +58,14 @@ export function resolveBrowserSpeechLang(
   pair: LanguagePair,
   direction: TranslationDirection
 ): string {
-  if (direction === 'en-es') return 'en-US';
-  if (direction === 'pt-es') return 'pt-BR';
-  if (direction === 'es-en' || direction === 'es-pt') return 'es-ES';
-  // Auto mode on local mic defaults to Spanish if the user is speaking Spanish,
-  // or English/Portuguese based on browser locale when available.
+  const meta = getPairMeta(pair);
+  if (isAToBDirection(pair, direction)) return getLangMeta(meta.langA).bcp47;
+  if (isBToADirection(pair, direction)) return getLangMeta(meta.langB).bcp47;
+  // Auto mode on local mic prefers browser locale if it matches either side of the pair, otherwise langB
   const navLang = (typeof navigator !== 'undefined' ? navigator.language : '').toLowerCase();
-  if (navLang.startsWith('es')) return 'es-ES';
-  if (pair === 'pt-es' && navLang.startsWith('pt')) return 'pt-BR';
-  return pair === 'pt-es' ? 'pt-BR' : 'en-US';
+  if (navLang.startsWith(meta.langB)) return getLangMeta(meta.langB).bcp47;
+  if (navLang.startsWith(meta.langA)) return getLangMeta(meta.langA).bcp47;
+  return getLangMeta(meta.langB).bcp47;
 }
 
 export interface BrowserSpeechSession {

@@ -11,11 +11,14 @@ import {
   type KrispChannelSession,
 } from '../lib/krispClient';
 import { authFetch, getAuthToken } from '../lib/authClient';
+import { getPairMeta, isBToADirection } from '../lib/languagePairs';
 import type {
+  AppUser,
   AudioChannel,
   ChannelConnectionState,
   ClientWsMessage,
   DetectedLanguage,
+  GlobalEngineSettings,
   GlossaryTerm,
   LanguagePair,
   LiveContextTurn,
@@ -28,12 +31,16 @@ import type {
 } from '../types';
 
 interface UseLiveTranslatorOptions {
+  authenticated: boolean;
   pair: LanguagePair;
   direction: TranslationDirection;
   engine: TranslationEngine;
   asrEngine: TranscriptionEngine;
   useLiveContext: boolean;
   glossary: GlossaryTerm[];
+  onGlobalEnginesUpdated?: (settings: GlobalEngineSettings) => void;
+  onUserUpdated?: (user: AppUser) => void;
+  onPresenceUpdated?: (onlineUserIds: string[]) => void;
 }
 
 const EMPTY_LIVE_CONTEXT: LiveConversationContext = {
@@ -60,12 +67,16 @@ const INITIAL_CHANNEL_STATE: ChannelUiState = {
 };
 
 export function useLiveTranslator({
+  authenticated,
   pair,
   direction,
   engine,
   asrEngine,
   useLiveContext,
   glossary,
+  onGlobalEnginesUpdated,
+  onUserUpdated,
+  onPresenceUpdated,
 }: UseLiveTranslatorOptions) {
   const [channels, setChannels] = useState<Record<AudioChannel, ChannelUiState>>({
     screen: { ...INITIAL_CHANNEL_STATE },
@@ -84,7 +95,7 @@ export function useLiveTranslator({
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeRetryAfter, setNoticeRetryAfter] = useState<number | undefined>(undefined);
   const [retryingNotice, setRetryingNotice] = useState(false);
-  const [translatingColumn, setTranslatingColumn] = useState<'foreign' | 'es' | null>(null);
+  const [translatingColumn, setTranslatingColumn] = useState<'foreign' | 'es' | 'all' | null>(null);
   const [liveContext, setLiveContext] = useState<LiveConversationContext>(EMPTY_LIVE_CONTEXT);
   const [hasKrispKey, setHasKrispKey] = useState<boolean | null>(null);
 
@@ -92,6 +103,7 @@ export function useLiveTranslator({
   const wsConnectingPromiseRef = useRef<Promise<WebSocket> | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
+  const authenticatedRef = useRef(authenticated);
   const capturesRef = useRef<Record<AudioChannel, AudioCaptureHandle | null>>({
     screen: null,
     mic: null,
@@ -107,7 +119,16 @@ export function useLiveTranslator({
     mic: '',
   });
   const krispUtteranceTextRef = useRef<
-    Map<string, { sourceText: string; translatedText: string; sourceLang: DetectedLanguage; timestamp: string }>
+    Map<
+      string,
+      {
+        sourceText: string;
+        translatedText: string;
+        sourceLang: DetectedLanguage;
+        timestamp: string;
+        committed?: boolean;
+      }
+    >
   >(new Map());
   const channelActiveRef = useRef<Record<AudioChannel, boolean>>({
     screen: false,
@@ -121,7 +142,11 @@ export function useLiveTranslator({
   const glossaryRef = useRef(glossary);
   const entriesRef = useRef(entries);
   const interimByChannelRef = useRef(interimByChannel);
+  const onGlobalEnginesUpdatedRef = useRef(onGlobalEnginesUpdated);
+  const onUserUpdatedRef = useRef(onUserUpdated);
+  const onPresenceUpdatedRef = useRef(onPresenceUpdated);
 
+  authenticatedRef.current = authenticated;
   pairRef.current = pair;
   directionRef.current = direction;
   engineRef.current = engine;
@@ -130,6 +155,9 @@ export function useLiveTranslator({
   glossaryRef.current = glossary;
   entriesRef.current = entries;
   interimByChannelRef.current = interimByChannel;
+  onGlobalEnginesUpdatedRef.current = onGlobalEnginesUpdated;
+  onUserUpdatedRef.current = onUserUpdated;
+  onPresenceUpdatedRef.current = onPresenceUpdated;
 
   const isAnyListening =
     channels.screen.status === 'listening' ||
@@ -252,6 +280,21 @@ export function useLiveTranslator({
 
     if (msg.type === 'context_update') {
       setLiveContext(msg.context);
+      return;
+    }
+
+    if (msg.type === 'global_engines_updated') {
+      onGlobalEnginesUpdatedRef.current?.(msg.settings);
+      return;
+    }
+
+    if (msg.type === 'user_updated') {
+      onUserUpdatedRef.current?.(msg.user);
+      return;
+    }
+
+    if (msg.type === 'presence_updated') {
+      onPresenceUpdatedRef.current?.(msg.onlineUserIds);
       return;
     }
 
@@ -380,7 +423,7 @@ export function useLiveTranslator({
           .slice(-14)
           .map((e) => ({
             source: e.source,
-            detectedLanguage: e.detectedLanguage ?? (e.pair === 'pt-es' ? 'pt' : 'en'),
+            detectedLanguage: e.detectedLanguage ?? getPairMeta(e.pair).langA,
             foreignText: e.foreignText,
             spanish: e.spanish,
           }));
@@ -422,20 +465,20 @@ export function useLiveTranslator({
             !(ch === 'mic' && browserSpeechRef.current)
         );
 
-        if (activeServerChannels.length > 0) {
+        if (activeServerChannels.length > 0 || authenticatedRef.current) {
           if (reconnectTimerRef.current) {
             clearTimeout(reconnectTimerRef.current);
           }
+          const delayMs = activeServerChannels.length > 0 ? 750 : 2500;
           reconnectTimerRef.current = setTimeout(() => {
             reconnectTimerRef.current = null;
-            if (unmountedRef.current) return;
+            if (unmountedRef.current || !authenticatedRef.current) return;
             const stillActive = (['screen', 'mic'] as AudioChannel[]).filter(
               (ch) =>
                 channelActiveRef.current[ch] &&
                 !krispSessionsRef.current[ch] &&
                 !(ch === 'mic' && browserSpeechRef.current)
             );
-            if (stillActive.length === 0) return;
             void ensureSocket()
               .then((reconnectedWs) => {
                 stillActive.forEach((ch) => {
@@ -448,9 +491,9 @@ export function useLiveTranslator({
                 });
               })
               .catch(() => {
-                // Retry silently if still active
+                // Retry silently if still authenticated
               });
-          }, 750);
+          }, delayMs);
         }
       };
     });
@@ -458,6 +501,24 @@ export function useLiveTranslator({
     wsConnectingPromiseRef.current = promise;
     return promise;
   }, [handleServerMessage]);
+
+  // Keep an authenticated live WebSocket open so Admin engine & permission changes apply in real time
+  useEffect(() => {
+    if (authenticated) {
+      void ensureSocket().catch(() => {
+        // Silent fallback: /api/auth/me polling will still sync
+      });
+      return;
+    }
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+  }, [authenticated, ensureSocket]);
 
   const stopBrowserSpeech = useCallback(() => {
     const existing = browserSpeechRef.current;
@@ -551,12 +612,9 @@ export function useLiveTranslator({
         const entryId = getActiveEntryId();
         const activePair = pairRef.current;
         const activeDir = directionRef.current;
-        const defaultLang: DetectedLanguage =
-          activeDir === 'es-en' || activeDir === 'es-pt'
-            ? 'es'
-            : activePair === 'pt-es'
-              ? 'pt'
-              : 'en';
+        const pairMeta = getPairMeta(activePair);
+        const isSideB = isBToADirection(activePair, activeDir);
+        const defaultLang: DetectedLanguage = isSideB ? pairMeta.langB : pairMeta.langA;
         setInterimByChannel((prev) => ({
           ...prev,
           mic: {
@@ -566,8 +624,8 @@ export function useLiveTranslator({
             status: 'interim',
             rawText: text,
             detectedLanguage: defaultLang,
-            foreignText: defaultLang === 'es' ? '' : text,
-            spanish: defaultLang === 'es' ? text : '',
+            foreignText: isSideB ? '' : text,
+            spanish: isSideB ? text : '',
             timestamp: prev.mic?.id === entryId ? prev.mic.timestamp : formatNow(),
           },
         }));
@@ -581,6 +639,8 @@ export function useLiveTranslator({
         const activeDir = directionRef.current;
         const activeEngine = engineRef.current;
         const activeGlossary = glossaryRef.current;
+        const pairMeta = getPairMeta(activePair);
+        const isSideB = isBToADirection(activePair, activeDir);
 
         setInterimByChannel((prev) => (prev.mic?.id === entryId ? { ...prev, mic: null } : prev));
         setEntries((prev) => [
@@ -591,9 +651,9 @@ export function useLiveTranslator({
             pair: activePair,
             status: 'translating',
             rawText: text,
-            detectedLanguage: activeDir === 'es-en' || activeDir === 'es-pt' ? 'es' : activePair === 'pt-es' ? 'pt' : 'en',
-            foreignText: activeDir === 'es-en' || activeDir === 'es-pt' ? '' : text,
-            spanish: activeDir === 'es-en' || activeDir === 'es-pt' ? text : '',
+            detectedLanguage: isSideB ? pairMeta.langB : pairMeta.langA,
+            foreignText: isSideB ? '' : text,
+            spanish: isSideB ? text : '',
             timestamp,
           },
         ]);
@@ -609,7 +669,7 @@ export function useLiveTranslator({
           .slice(-8)
           .map((e) => ({
             source: e.source,
-            detectedLanguage: e.detectedLanguage ?? (e.pair === 'pt-es' ? 'pt' : 'en'),
+            detectedLanguage: e.detectedLanguage ?? getPairMeta(e.pair).langA,
             foreignText: e.foreignText,
             spanish: e.spanish,
           }));
@@ -648,7 +708,7 @@ export function useLiveTranslator({
               );
               return;
             }
-            const det: DetectedLanguage = data.detectedLanguage ?? (activePair === 'pt-es' ? 'pt' : 'en');
+            const det: DetectedLanguage = data.detectedLanguage ?? pairMeta.langA;
             const fText: string = data.foreignText ?? text;
             const esText: string = data.spanish ?? text;
             setEntries((prev) =>
@@ -770,20 +830,27 @@ export function useLiveTranslator({
             if (!text) return;
             const entryId = getEntryKey(event.utteranceId);
             const activePair = pairRef.current;
+            const pairMeta = getPairMeta(activePair);
             const existing = krispUtteranceTextRef.current.get(entryId);
             const timestamp = existing?.timestamp ?? formatNow();
             const translatedText = existing?.translatedText ?? '';
+            const alreadyCommitted =
+              Boolean(existing?.committed) ||
+              entriesRef.current.some((entry) => entry.id === entryId);
+            const willCommit = event.final || alreadyCommitted;
             krispUtteranceTextRef.current.set(entryId, {
               sourceText: text,
               translatedText,
               sourceLang,
               timestamp,
+              committed: willCommit,
             });
 
-            const foreignText = sourceLang === 'es' ? translatedText : text;
-            const spanish = sourceLang === 'es' ? text : translatedText;
+            const isSideB = sourceLang === pairMeta.langB;
+            const foreignText = isSideB ? translatedText : text;
+            const spanish = isSideB ? text : translatedText;
 
-            if (!event.final) {
+            if (!willCommit) {
               setInterimByChannel((prev) => ({
                 ...prev,
                 [channel]: {
@@ -801,7 +868,7 @@ export function useLiveTranslator({
               return;
             }
 
-            if (!event.utteranceId) {
+            if (event.final && !event.utteranceId) {
               krispPendingKeyRef.current[channel] = '';
             }
 
@@ -835,6 +902,7 @@ export function useLiveTranslator({
             if (!translated) return;
             const entryId = getEntryKey(event.utteranceId);
             const activePair = pairRef.current;
+            const pairMeta = getPairMeta(activePair);
             const existing = krispUtteranceTextRef.current.get(entryId);
             const timestamp = existing?.timestamp ?? formatNow();
             const sourceText = existing?.sourceText ?? '';
@@ -843,14 +911,16 @@ export function useLiveTranslator({
               translatedText: translated,
               sourceLang,
               timestamp,
+              committed: true,
             });
             if (krispUtteranceTextRef.current.size > 120) {
               const oldest = krispUtteranceTextRef.current.keys().next().value;
               if (oldest) krispUtteranceTextRef.current.delete(oldest);
             }
 
-            const foreignText = sourceLang === 'es' ? translated : sourceText;
-            const spanish = sourceLang === 'es' ? sourceText : translated;
+            const isSideB = sourceLang === pairMeta.langB;
+            const foreignText = isSideB ? translated : sourceText;
+            const spanish = isSideB ? sourceText : translated;
 
             setInterimByChannel((prev) =>
               prev[channel]?.id === entryId ? { ...prev, [channel]: null } : prev
@@ -1257,7 +1327,7 @@ export function useLiveTranslator({
       .slice(-8)
       .map((e) => ({
         source: e.source,
-        detectedLanguage: e.detectedLanguage ?? (e.pair === 'pt-es' ? 'pt' : 'en'),
+        detectedLanguage: e.detectedLanguage ?? getPairMeta(e.pair).langA,
         foreignText: e.foreignText,
         spanish: e.spanish,
       }));
@@ -1315,11 +1385,16 @@ export function useLiveTranslator({
     }
   }, [connectKrispOrFallback]);
 
-  const translateColumn = useCallback(async (side: 'foreign' | 'es') => {
+  const translateColumn = useCallback(async (side: 'foreign' | 'es' | 'all') => {
+    const committedIds = new Set(entriesRef.current.map((e) => e.id));
     const liveItems: TranscriptEntry[] = [];
     (['screen', 'mic'] as AudioChannel[]).forEach((ch) => {
       const live = interimByChannelRef.current[ch];
-      if (live && (live.rawText.trim() || live.foreignText.trim() || live.spanish.trim())) {
+      if (
+        live &&
+        !committedIds.has(live.id) &&
+        (live.rawText.trim() || live.foreignText.trim() || live.spanish.trim())
+      ) {
         liveItems.push(live);
       }
     });
@@ -1340,22 +1415,36 @@ export function useLiveTranslator({
       const spanishText = entry.spanish.trim();
       const rawText = entry.rawText.trim();
       const entryPair = entry.pair;
-      const toEsDir: TranslationDirection = entryPair === 'pt-es' ? 'pt-es' : 'en-es';
-      const toForeignDir: TranslationDirection = entryPair === 'pt-es' ? 'es-pt' : 'es-en';
+      const entryMeta = getPairMeta(entryPair);
+      const toSideBDir: TranslationDirection = entryMeta.aToB;
+      const toSideADir: TranslationDirection = entryMeta.bToA;
+      const isDetectedSideB = entry.detectedLanguage === entryMeta.langB;
 
-      if (side === 'es') {
+      if (side === 'all') {
+        const spokenIsSideB = isDetectedSideB || (!foreignText && Boolean(spanishText));
+        const sourceText = spokenIsSideB ? spanishText || rawText : foreignText || rawText;
+        if (sourceText) {
+          batchItems.push({
+            id: entry.id,
+            text: sourceText,
+            pair: entryPair,
+            direction: spokenIsSideB ? toSideADir : toSideBDir,
+            updateTargetOnly: spokenIsSideB ? 'foreign' : 'es',
+          });
+        }
+      } else if (side === 'es') {
         if (
           foreignText &&
           (!spanishText ||
             spanishText === foreignText ||
-            entry.detectedLanguage !== 'es' ||
+            !isDetectedSideB ||
             entry.translationFailed)
         ) {
           batchItems.push({
             id: entry.id,
             text: foreignText,
             pair: entryPair,
-            direction: toEsDir,
+            direction: toSideBDir,
             updateTargetOnly: 'es',
           });
         } else if (rawText || spanishText) {
@@ -1372,14 +1461,14 @@ export function useLiveTranslator({
           spanishText &&
           (!foreignText ||
             foreignText === spanishText ||
-            entry.detectedLanguage === 'es' ||
+            isDetectedSideB ||
             entry.translationFailed)
         ) {
           batchItems.push({
             id: entry.id,
             text: spanishText,
             pair: entryPair,
-            direction: toForeignDir,
+            direction: toSideADir,
             updateTargetOnly: 'foreign',
           });
         } else if (foreignText || rawText) {
@@ -1409,7 +1498,7 @@ export function useLiveTranslator({
         .slice(-8)
         .map((e) => ({
           source: e.source,
-          detectedLanguage: e.detectedLanguage ?? (e.pair === 'pt-es' ? 'pt' : 'en'),
+          detectedLanguage: e.detectedLanguage ?? getPairMeta(e.pair).langA,
           foreignText: e.foreignText,
           spanish: e.spanish,
         }));

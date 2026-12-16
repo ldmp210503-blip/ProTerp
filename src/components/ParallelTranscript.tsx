@@ -1,28 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { ArrowDown, ArrowUp, Check, Copy, Languages, Loader2, Mic, Monitor } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  Check,
+  Copy,
+  Languages,
+  Loader2,
+  Mic,
+  Monitor,
+} from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { useI18n } from '../lib/i18n';
+import { getLangMeta, getPairMeta } from '../lib/languagePairs';
 import type {
   AudioChannel,
   ColumnOrder,
   DetectedLanguage,
   DisplayMode,
   LanguagePair,
+  LayoutMode,
   SourceFilter,
   TranscriptEntry,
 } from '../types';
+
+type ColumnRole = 'foreign' | 'es' | 'original' | 'translation';
 
 interface ParallelTranscriptProps {
   entries: TranscriptEntry[];
   interimByChannel: Record<AudioChannel, TranscriptEntry | null>;
   pair: LanguagePair;
+  layoutMode: LayoutMode;
   columnOrder: ColumnOrder;
+  onSwapColumns: () => void;
   sourceFilter: SourceFilter;
   displayMode: DisplayMode;
   fontSize: number;
   focusBlurEnabled: boolean;
   isAnyListening: boolean;
-  translatingColumn: 'foreign' | 'es' | null;
-  onTranslateColumn: (side: 'foreign' | 'es') => void;
+  translatingColumn: 'foreign' | 'es' | 'all' | null;
+  onTranslateColumn: (side: 'foreign' | 'es' | 'all') => void;
   onStartScreen: () => void;
   onStartMic: () => void;
 }
@@ -36,8 +53,11 @@ interface ColumnScrollState {
 }
 
 interface LanguageColumnProps {
-  side: 'foreign' | 'es';
-  langCode: DetectedLanguage;
+  side: 'left' | 'right';
+  role: ColumnRole;
+  langACode: DetectedLanguage;
+  langBCode: DetectedLanguage;
+  layoutMode: LayoutMode;
   title: string;
   subtitle: string;
   rows: TranscriptEntry[];
@@ -47,16 +67,41 @@ interface LanguageColumnProps {
   hoveredId: string | null;
   onHoverId: (id: string | null) => void;
   copiedKey: string | null;
-  onCopy: (entry: TranscriptEntry, side: 'foreign' | 'es') => void;
-  onCopyAll: (side: 'foreign' | 'es', fullText: string) => void;
+  onCopy: (entry: TranscriptEntry, role: ColumnRole, text: string) => void;
+  onCopyAll: (role: ColumnRole, fullText: string) => void;
   isTranslatingColumn: boolean;
-  onTranslateColumn: (side: 'foreign' | 'es') => void;
+  onTranslateColumn: (side: 'foreign' | 'es' | 'all') => void;
   isAnyListening: boolean;
+  onSwapColumnsMobile?: () => void;
+  swapLabel?: string;
+}
+
+function resolveSpokenLang(
+  entry: TranscriptEntry,
+  langACode: DetectedLanguage,
+  langBCode: DetectedLanguage
+): DetectedLanguage {
+  const entryMeta = entry.pair ? getPairMeta(entry.pair) : null;
+  const aCode = entryMeta ? entryMeta.langA : langACode;
+  const bCode = entryMeta ? entryMeta.langB : langBCode;
+  if (entry.detectedLanguage === bCode) return bCode;
+  if (entry.detectedLanguage === aCode) return aCode;
+  if (entry.spanish.trim() && !entry.foreignText.trim()) {
+    return bCode;
+  }
+  return aCode;
+}
+
+function formatLangShort(lang: DetectedLanguage): string {
+  return getLangMeta(lang).short;
 }
 
 function LanguageColumn({
   side,
-  langCode,
+  role,
+  langACode,
+  langBCode,
+  layoutMode,
   title,
   subtitle,
   rows,
@@ -71,7 +116,10 @@ function LanguageColumn({
   isTranslatingColumn,
   onTranslateColumn,
   isAnyListening,
+  onSwapColumnsMobile,
+  swapLabel,
 }: LanguageColumnProps) {
+  const { t, langName } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [pointerInBlurZone, setPointerInBlurZone] = useState(false);
 
@@ -87,7 +135,6 @@ function LanguageColumn({
   });
 
   // Always preserve at least the top 50% of the reading area AND at least 8 full lines of clear text
-  // (capped slightly above the bottom on short viewports so the lower veil still softly frames older lines)
   const computeSharpZonePx = useCallback(
     (viewportHeight: number) => {
       const halfViewport = Math.round(viewportHeight * 0.5);
@@ -122,7 +169,7 @@ function LanguageColumn({
 
   useEffect(() => {
     measureScroll();
-  }, [rows, displayMode, fontSize, measureScroll]);
+  }, [rows, displayMode, layoutMode, fontSize, measureScroll]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -159,36 +206,111 @@ function LanguageColumn({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
-  const getColumnText = useCallback(
+  const getColumnCell = useCallback(
     (entry: TranscriptEntry) => {
-      const text = side === 'foreign' ? entry.foreignText : entry.spanish;
-      if (text && text.trim()) {
-        return { text: text.trim(), isPending: false };
+      const entryMeta = entry.pair ? getPairMeta(entry.pair) : null;
+      const aCode = entryMeta ? entryMeta.langA : langACode;
+      const bCode = entryMeta ? entryMeta.langB : langBCode;
+      const spokenLang = resolveSpokenLang(entry, aCode, bCode);
+      const isBSpoken = spokenLang === bCode;
+      const targetLang: DetectedLanguage = isBSpoken ? aCode : bCode;
+
+      if (role === 'original') {
+        const primary = isBSpoken ? entry.spanish : entry.foreignText;
+        const text = (primary && primary.trim()) || entry.rawText.trim();
+        if (text) {
+          return {
+            text,
+            isPending: false,
+            displayLang: spokenLang,
+            isSideB: isBSpoken,
+            isOriginalSide: true,
+          };
+        }
+        return {
+          text: entry.status === 'interim' ? t('transcript.listening') : t('transcript.processing'),
+          isPending: true,
+          displayLang: spokenLang,
+          isSideB: isBSpoken,
+          isOriginalSide: true,
+        };
       }
-      if (entry.detectedLanguage === langCode && entry.rawText.trim()) {
-        return { text: entry.rawText.trim(), isPending: false };
+
+      if (role === 'translation') {
+        const translated = isBSpoken ? entry.foreignText : entry.spanish;
+        if (translated && translated.trim()) {
+          return {
+            text: translated.trim(),
+            isPending: false,
+            displayLang: targetLang,
+            isSideB: !isBSpoken,
+            isOriginalSide: false,
+          };
+        }
+        return {
+          text:
+            entry.status === 'interim'
+              ? t('transcript.translating')
+              : t('transcript.processingTranslation'),
+          isPending: true,
+          displayLang: targetLang,
+          isSideB: !isBSpoken,
+          isOriginalSide: false,
+        };
+      }
+
+      // Dual-language mode: fixed language per column ('foreign' = langA, 'es' = langB)
+      const fixedLang: DetectedLanguage = role === 'foreign' ? aCode : bCode;
+      const text = role === 'foreign' ? entry.foreignText : entry.spanish;
+      if (text && text.trim()) {
+        return {
+          text: text.trim(),
+          isPending: false,
+          displayLang: fixedLang,
+          isSideB: role === 'es',
+          isOriginalSide: spokenLang === fixedLang,
+        };
+      }
+      if (entry.detectedLanguage === fixedLang && entry.rawText.trim()) {
+        return {
+          text: entry.rawText.trim(),
+          isPending: false,
+          displayLang: fixedLang,
+          isSideB: role === 'es',
+          isOriginalSide: true,
+        };
       }
       return {
-        text: entry.status === 'interim' ? 'Traduciendo…' : 'Procesando traducción…',
+        text:
+          entry.status === 'interim'
+            ? t('transcript.translating')
+            : t('transcript.processingTranslation'),
         isPending: true,
+        displayLang: fixedLang,
+        isSideB: role === 'es',
+        isOriginalSide: spokenLang === fixedLang,
       };
     },
-    [side, langCode]
+    [role, langACode, langBCode, t]
   );
 
   const allText = useMemo(() => {
     return rows
-      .map((entry) => getColumnText(entry))
+      .map((entry) => getColumnCell(entry))
       .filter((part) => !part.isPending && part.text)
       .map((part) => part.text)
       .join('\n\n');
-  }, [rows, getColumnText]);
+  }, [rows, getColumnCell]);
 
-  const allCopied = copiedKey === `all:${side}`;
+  const allCopied = copiedKey === `all:${role}`;
+  const translateTarget: 'foreign' | 'es' | 'all' =
+    role === 'foreign' || role === 'es' ? role : 'all';
 
   // Blur older lines below the sharp reading zone ONLY when enabled, anchored at top, and not hovering to read back
   const showFocusBlur =
     focusBlurEnabled && scrollState.atTop && scrollState.exceedsFocusZone && !pointerInBlurZone;
+
+  const isOriginalTranslationMode = layoutMode === 'original-translation';
 
   return (
     <section
@@ -196,8 +318,12 @@ function LanguageColumn({
       className="relative flex min-h-[260px] min-w-0 flex-1 flex-col overflow-hidden md:min-h-0"
     >
       {/* Column Sticky Header with Independent Top/Bottom Scroll + Copy All */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--app-border)] bg-[var(--app-bg)] px-4 py-2.5 sm:px-6">
-        <div className="flex items-baseline gap-2 min-w-0">
+      <div
+        className={`flex min-h-[48px] shrink-0 items-center justify-between gap-3 border-b border-[var(--app-border)] bg-[var(--app-bg)] px-4 py-2 sm:px-6 ${
+          side === 'left' ? 'md:pr-9' : 'md:pl-9'
+        }`}
+      >
+        <div className="flex min-w-0 items-baseline gap-2">
           <h2 className="font-display shrink-0 text-xs font-semibold tracking-wide text-zinc-800 dark:text-zinc-200">
             {title}
           </h2>
@@ -215,23 +341,35 @@ function LanguageColumn({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {rows.length > 0 && (
+          {onSwapColumnsMobile && (
             <button
               type="button"
-              onClick={() => onTranslateColumn(side)}
+              onClick={onSwapColumnsMobile}
+              title={swapLabel}
+              aria-label={swapLabel}
+              className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--app-border-strong)] bg-[var(--app-surface)] px-2 py-1 text-xs font-medium text-zinc-600 transition-colors hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-300 dark:hover:text-white md:hidden"
+            >
+              <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+              <span>{t('transcript.swapSide')}</span>
+            </button>
+          )}
+          {rows.length > 0 && !isOriginalTranslationMode && (
+            <button
+              type="button"
+              onClick={() => onTranslateColumn(translateTarget)}
               disabled={isTranslatingColumn}
-              title={`Traducir todo el cuadro de ${title}`}
+              title={t('transcript.translateAll')}
               className="inline-flex min-h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-blue-200/80 bg-blue-50/70 px-2.5 py-1 text-xs font-medium text-blue-800 transition-colors duration-150 hover:bg-blue-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:cursor-wait disabled:opacity-70 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/70"
             >
               {isTranslatingColumn ? (
                 <>
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  <span>Traduciendo…</span>
+                  <span>{t('transcript.translating')}</span>
                 </>
               ) : (
                 <>
                   <Languages className="h-3 w-3" aria-hidden="true" />
-                  <span>Traducir todo</span>
+                  <span>{t('transcript.translateAll')}</span>
                 </>
               )}
             </button>
@@ -240,19 +378,19 @@ function LanguageColumn({
           {allText && (
             <button
               type="button"
-              onClick={() => onCopyAll(side, allText)}
-              title={`Copiar todo el texto en ${title}`}
+              onClick={() => onCopyAll(role, allText)}
+              title={t('transcript.copy')}
               className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-zinc-500 transition-colors duration-150 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-400 dark:hover:text-white"
             >
               {allCopied ? (
                 <>
                   <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                  <span className="text-emerald-700 dark:text-emerald-400">Copiado</span>
+                  <span className="text-emerald-700 dark:text-emerald-400">{t('transcript.copied')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-3 w-3" aria-hidden="true" />
-                  <span className="hidden sm:inline">Copiar</span>
+                  <span className="hidden sm:inline">{t('transcript.copy')}</span>
                 </>
               )}
             </button>
@@ -264,7 +402,7 @@ function LanguageColumn({
                 type="button"
                 onClick={scrollToTop}
                 disabled={scrollState.atTop}
-                title={`Ir arriba (en vivo) en ${title}`}
+                title={t('transcript.top')}
                 className={`inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:cursor-default disabled:opacity-40 ${
                   !scrollState.atTop
                     ? 'bg-blue-700 text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500'
@@ -272,24 +410,24 @@ function LanguageColumn({
                 }`}
               >
                 <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                <span>Arriba</span>
+                <span>{t('transcript.top')}</span>
               </button>
               <button
                 type="button"
                 onClick={scrollToBottom}
                 disabled={scrollState.atBottom}
-                title={`Bajar al historial anterior en ${title}`}
+                title={t('transcript.bottom')}
                 className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs font-medium text-zinc-700 transition-colors duration-150 hover:border-zinc-300 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:cursor-default disabled:opacity-40 dark:border-[#2A303C] dark:bg-[#13161B] dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white"
               >
                 <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                <span>Abajo</span>
+                <span>{t('transcript.bottom')}</span>
               </button>
             </>
           )}
         </div>
       </div>
 
-      {/* Scroll Viewport Wrapper with Smooth 4-Line Focus Blur Veil */}
+      {/* Scroll Viewport Wrapper with Smooth Focus Blur Veil */}
       <div
         onMouseMove={handleViewportMouseMove}
         onMouseLeave={handleViewportMouseLeave}
@@ -303,64 +441,270 @@ function LanguageColumn({
           {displayMode === 'continuous' ? (
             /* Continuous Long Editorial Text Stream */
             <div className="px-5 py-5 sm:px-7 sm:py-6">
-              <div className="space-y-4">
+              <div className="space-y-3">
                 {rows.map((entry, idx) => {
-                  const { text, isPending } = getColumnText(entry);
+                  const { text, isPending, displayLang, isSideB } = getColumnCell(entry);
                   const isLive = entry.status === 'interim';
                   const isScreen = entry.source === 'screen';
+                  const spokenLang = resolveSpokenLang(entry, langACode, langBCode);
                   const prevEntry = idx > 0 ? rows[idx - 1] : null;
-                  const showSourceLead = !prevEntry || prevEntry.source !== entry.source || isLive;
+                  const prevSpokenLang = prevEntry
+                    ? resolveSpokenLang(prevEntry, langACode, langBCode)
+                    : null;
+                  const langChanged = Boolean(prevEntry && prevSpokenLang !== spokenLang);
+                  const sourceChanged = Boolean(prevEntry && prevEntry.source !== entry.source);
+                  const turnChanged = langChanged || sourceChanged;
+                  const showDividerLine = isOriginalTranslationMode && turnChanged;
+                  const showSourceLead =
+                    !prevEntry ||
+                    sourceChanged ||
+                    (isOriginalTranslationMode && langChanged) ||
+                    isLive;
                   const isMatchedHover = hoveredId === entry.id;
 
                   return (
-                    <div
-                      key={entry.id}
+                    <div key={entry.id}>
+                      {/* Clean horizontal divider whenever voice or language changes in Original / Translation mode */}
+                      {showDividerLine && (
+                        <div
+                          role="separator"
+                          aria-label="Cambio de voz o idioma"
+                          className="my-3.5 h-px w-full bg-[var(--app-border-strong)]"
+                        />
+                      )}
+
+                      <div
+                        onMouseEnter={() => onHoverId(entry.id)}
+                        onMouseLeave={() => onHoverId(null)}
+                        className={`rounded-lg transition-colors duration-150 ${
+                          isLive
+                            ? 'bg-blue-50/55 px-3.5 py-3 dark:bg-blue-950/25'
+                            : isMatchedHover
+                              ? '-mx-2 bg-zinc-100/70 px-2 py-1 dark:bg-[#151921]'
+                              : ''
+                        }`}
+                      >
+                        {showSourceLead && (
+                          <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+                            <span
+                              className={`inline-flex items-center gap-1 font-medium ${
+                                isScreen
+                                  ? 'text-blue-700 dark:text-blue-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {isScreen ? (
+                                <Monitor className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <Mic className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>{isScreen ? t('audio.screen') : t('audio.mic')}</span>
+                            </span>
+                            {isOriginalTranslationMode && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={`font-mono text-[10px] font-semibold uppercase ${
+                                    isSideB
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-blue-700 dark:text-blue-400'
+                                  }`}
+                                >
+                                  {formatLangShort(displayLang)}
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true">·</span>
+                            <time className="font-mono tabular-nums">{entry.timestamp}</time>
+                            {isLive && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-medium text-blue-700 dark:text-blue-400">
+                                  {t('transcript.live')}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        )}
+                        <p
+                          style={{ fontSize: `${fontSize}px`, lineHeight }}
+                          className={`break-words ${
+                            isPending
+                              ? 'italic text-zinc-400 dark:text-zinc-500'
+                              : isLive
+                                ? 'text-zinc-900 dark:text-zinc-100'
+                                : 'text-zinc-800 dark:text-zinc-200'
+                          }`}
+                        >
+                          {text}
+                          {isLive && !isPending && (
+                            <span
+                              aria-hidden="true"
+                              className="ml-1 inline-block h-[1em] w-[2px] translate-y-[2px] bg-blue-600/80 dark:bg-blue-400/80"
+                            />
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            /* Distinct Statement Blocks View */
+            <div className="space-y-3 p-4 sm:p-5">
+              {rows.map((entry, idx) => {
+                const { text, isPending, displayLang, isSideB, isOriginalSide } =
+                  getColumnCell(entry);
+                const isLive = entry.status === 'interim';
+                const isTranslating = entry.status === 'translating';
+                const isScreen = entry.source === 'screen';
+                const spokenLang = resolveSpokenLang(entry, langACode, langBCode);
+                const prevEntry = idx > 0 ? rows[idx - 1] : null;
+                const prevSpokenLang = prevEntry
+                  ? resolveSpokenLang(prevEntry, langACode, langBCode)
+                  : null;
+                const turnChanged =
+                  isOriginalTranslationMode &&
+                  Boolean(
+                    prevEntry && (prevSpokenLang !== spokenLang || prevEntry.source !== entry.source)
+                  );
+                const isMatchedHover = hoveredId === entry.id;
+                const copyKey = `${entry.id}:${role}`;
+                const isCopied = copiedKey === copyKey;
+
+                const langAccentClass = isOriginalTranslationMode
+                  ? isSideB
+                    ? 'border-l-[3px] border-l-emerald-500 dark:border-l-emerald-400'
+                    : 'border-l-[3px] border-l-blue-600 dark:border-l-blue-400'
+                  : '';
+
+                return (
+                  <div key={entry.id}>
+                    {turnChanged && (
+                      <div
+                        role="separator"
+                        aria-label="Cambio de voz o idioma"
+                        className="mb-3 h-px w-full bg-[var(--app-border-strong)]"
+                      />
+                    )}
+
+                    <article
                       onMouseEnter={() => onHoverId(entry.id)}
                       onMouseLeave={() => onHoverId(null)}
-                      className={`rounded-lg transition-colors duration-150 ${
+                      className={`group rounded-xl border px-4 py-3.5 transition-colors duration-150 ${langAccentClass} ${
                         isLive
-                          ? 'bg-blue-50/55 px-3.5 py-3 dark:bg-blue-950/25'
+                          ? 'border-blue-300/70 bg-blue-50/50 dark:border-blue-800/60 dark:bg-blue-950/20'
                           : isMatchedHover
-                            ? '-mx-2 bg-zinc-100/70 px-2 py-1 dark:bg-[#151921]'
-                            : ''
+                            ? 'border-[var(--app-border-strong)] bg-[var(--app-surface-hover)]'
+                            : 'border-[var(--app-border)] bg-[var(--app-surface)]'
                       }`}
                     >
-                      {showSourceLead && (
-                        <div className="mb-1 flex items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+                      <div className="flex items-center justify-between gap-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 text-zinc-500 dark:text-zinc-400">
                           <span
-                            className={`inline-flex items-center gap-1 font-medium ${
+                            className={`inline-flex items-center gap-1.5 font-medium ${
                               isScreen
                                 ? 'text-blue-700 dark:text-blue-400'
                                 : 'text-emerald-700 dark:text-emerald-400'
                             }`}
                           >
                             {isScreen ? (
-                              <Monitor className="h-3 w-3" aria-hidden="true" />
+                              <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
                             ) : (
-                              <Mic className="h-3 w-3" aria-hidden="true" />
+                              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
-                            <span>{isScreen ? 'Pantalla' : 'Micrófono'}</span>
+                            <span>{isScreen ? t('audio.screen') : t('audio.mic')}</span>
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <time className="font-mono tabular-nums">{entry.timestamp}</time>
+                          <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
+                            ·
+                          </span>
+                          <time className="font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                            {entry.timestamp}
+                          </time>
+                          {isOriginalTranslationMode ? (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
+                                ·
+                              </span>
+                              <span
+                                className={`font-mono text-[11px] font-semibold ${
+                                  isSideB
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-blue-700 dark:text-blue-400'
+                                }`}
+                              >
+                                {langName(displayLang)}
+                              </span>
+                            </>
+                          ) : (
+                            entry.detectedLanguage && (
+                              <>
+                                <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
+                                  ·
+                                </span>
+                                <span className="text-zinc-400 dark:text-zinc-500">
+                                  {isOriginalSide ? t('transcript.original') : t('transcript.translation')}
+                                </span>
+                              </>
+                            )
+                          )}
                           {isLive && (
                             <>
-                              <span aria-hidden="true">·</span>
+                              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
+                                ·
+                              </span>
                               <span className="font-medium text-blue-700 dark:text-blue-400">
-                                En vivo
+                                {t('transcript.live')}
+                              </span>
+                            </>
+                          )}
+                          {isTranslating && (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
+                                ·
+                              </span>
+                              <span className="text-zinc-400 dark:text-zinc-500">
+                                {t('transcript.translating')}
                               </span>
                             </>
                           )}
                         </div>
-                      )}
+
+                        {!isLive && !isPending && (
+                          <button
+                            type="button"
+                            onClick={() => onCopy(entry, role, text)}
+                            className="inline-flex shrink-0 items-center gap-1 text-xs text-zinc-400 opacity-0 transition-opacity duration-150 hover:text-zinc-900 focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100 dark:text-zinc-500 dark:hover:text-zinc-100"
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check
+                                  className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                                  aria-hidden="true"
+                                />
+                                <span className="text-emerald-700 dark:text-emerald-400">
+                                  {t('transcript.copied')}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{t('transcript.copy')}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+
                       <p
                         style={{ fontSize: `${fontSize}px`, lineHeight }}
-                        className={`break-words ${
+                        className={`mt-2 break-words ${
                           isPending
                             ? 'italic text-zinc-400 dark:text-zinc-500'
                             : isLive
-                              ? 'text-zinc-900 dark:text-zinc-100'
-                              : 'text-zinc-800 dark:text-zinc-200'
+                              ? 'text-zinc-800 dark:text-zinc-200'
+                              : 'text-zinc-900 dark:text-zinc-100'
                         }`}
                       >
                         {text}
@@ -371,139 +715,15 @@ function LanguageColumn({
                           />
                         )}
                       </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            /* Distinct Statement Blocks View */
-            <div className="space-y-3 p-4 sm:p-5">
-              {rows.map((entry) => {
-                const { text, isPending } = getColumnText(entry);
-                const isLive = entry.status === 'interim';
-                const isTranslating = entry.status === 'translating';
-                const isScreen = entry.source === 'screen';
-                const isMatchedHover = hoveredId === entry.id;
-                const copyKey = `${entry.id}:${side}`;
-                const isCopied = copiedKey === copyKey;
-                const isOriginalSide = entry.detectedLanguage === langCode;
-
-                return (
-                  <article
-                    key={entry.id}
-                    onMouseEnter={() => onHoverId(entry.id)}
-                    onMouseLeave={() => onHoverId(null)}
-                    className={`group rounded-xl border px-4 py-3.5 transition-colors duration-150 ${
-                      isLive
-                        ? 'border-blue-300/70 bg-blue-50/50 dark:border-blue-800/60 dark:bg-blue-950/20'
-                        : isMatchedHover
-                          ? 'border-[var(--app-border-strong)] bg-[var(--app-surface-hover)]'
-                          : 'border-[var(--app-border)] bg-[var(--app-surface)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <div className="flex flex-wrap items-center gap-2 text-zinc-500 dark:text-zinc-400">
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-medium ${
-                            isScreen
-                              ? 'text-blue-700 dark:text-blue-400'
-                              : 'text-emerald-700 dark:text-emerald-400'
-                          }`}
-                        >
-                          {isScreen ? (
-                            <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                          <span>{isScreen ? 'Pantalla' : 'Micrófono'}</span>
-                        </span>
-                        <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
-                          ·
-                        </span>
-                        <time className="font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
-                          {entry.timestamp}
-                        </time>
-                        {entry.detectedLanguage && (
-                          <>
-                            <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
-                              ·
-                            </span>
-                            <span className="text-zinc-400 dark:text-zinc-500">
-                              {isOriginalSide ? 'Original' : 'Traducción'}
-                            </span>
-                          </>
-                        )}
-                        {isLive && (
-                          <>
-                            <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
-                              ·
-                            </span>
-                            <span className="font-medium text-blue-700 dark:text-blue-400">
-                              En vivo
-                            </span>
-                          </>
-                        )}
-                        {isTranslating && (
-                          <>
-                            <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
-                              ·
-                            </span>
-                            <span className="text-zinc-400 dark:text-zinc-500">Traduciendo…</span>
-                          </>
-                        )}
-                      </div>
-
-                      {!isLive && !isPending && (
-                        <button
-                          type="button"
-                          onClick={() => onCopy(entry, side)}
-                          className="inline-flex shrink-0 items-center gap-1 text-xs text-zinc-400 opacity-0 transition-opacity duration-150 hover:text-zinc-900 focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100 dark:text-zinc-500 dark:hover:text-zinc-100"
-                        >
-                          {isCopied ? (
-                            <>
-                              <Check
-                                className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
-                                aria-hidden="true"
-                              />
-                              <span className="text-emerald-700 dark:text-emerald-400">Copiado</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Copiar</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-
-                    <p
-                      style={{ fontSize: `${fontSize}px`, lineHeight }}
-                      className={`mt-2 break-words ${
-                        isPending
-                          ? 'italic text-zinc-400 dark:text-zinc-500'
-                          : isLive
-                            ? 'text-zinc-800 dark:text-zinc-200'
-                            : 'text-zinc-900 dark:text-zinc-100'
-                      }`}
-                    >
-                      {text}
-                      {isLive && !isPending && (
-                        <span
-                          aria-hidden="true"
-                          className="ml-1 inline-block h-[1em] w-[2px] translate-y-[2px] bg-blue-600/80 dark:bg-blue-400/80"
-                        />
-                      )}
-                    </p>
-                  </article>
+                    </article>
+                  </div>
                 );
               })}
             </div>
           )}
         </div>
 
-        {/* Soft 4-Line Focus Blur Veil: keeps top ~4 lines crystal clear, blurs older lines below; clears instantly on scroll or hover */}
+        {/* Soft Focus Blur Veil */}
         <div
           aria-hidden="true"
           style={{
@@ -527,7 +747,7 @@ function LanguageColumn({
               className="pointer-events-auto inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-1.5 text-xs font-medium text-zinc-800 shadow-sm transition-colors hover:bg-[var(--app-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-100"
             >
               <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Volver arriba (en vivo)</span>
+              <span>{t('transcript.backToTop')}</span>
             </button>
           </div>
         )}
@@ -540,7 +760,9 @@ export function ParallelTranscript({
   entries,
   interimByChannel,
   pair,
+  layoutMode,
   columnOrder,
+  onSwapColumns,
   sourceFilter,
   displayMode,
   fontSize,
@@ -551,24 +773,37 @@ export function ParallelTranscript({
   onStartScreen,
   onStartMic,
 }: ParallelTranscriptProps) {
+  const { t, langName, pairLabel } = useI18n();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const foreignLangCode: DetectedLanguage = pair === 'pt-es' ? 'pt' : 'en';
-  const foreignTitle = pair === 'pt-es' ? 'Português' : 'English';
-  const foreignSubtitle = pair === 'pt-es' ? 'Portugués' : 'Inglés';
+  const pairMeta = getPairMeta(pair);
+  const langAMeta = getLangMeta(pairMeta.langA);
+  const langBMeta = getLangMeta(pairMeta.langB);
+  const langACode = pairMeta.langA;
+  const langBCode = pairMeta.langB;
+  const langALabel = langName(langACode);
+  const langBLabel = langName(langBCode);
+  const localizedPair = pairLabel(pair);
+  const pairShort = pairMeta.slashLabel;
 
   const orderedRows = useMemo(() => {
+    const committedIds = new Set(entries.map((entry) => entry.id));
     const liveItems: TranscriptEntry[] = [];
     (['screen', 'mic'] as AudioChannel[]).forEach((ch) => {
       const live = interimByChannel[ch];
-      if (live && live.rawText.trim()) {
+      if (live && live.rawText.trim() && !committedIds.has(live.id)) {
         liveItems.push(live);
       }
     });
 
     const newestFirstHistory = [...entries].reverse();
-    const combined = [...liveItems, ...newestFirstHistory];
+    const seenIds = new Set<string>();
+    const combined = [...liveItems, ...newestFirstHistory].filter((item) => {
+      if (seenIds.has(item.id)) return false;
+      seenIds.add(item.id);
+      return true;
+    });
 
     if (sourceFilter === 'all') {
       return combined;
@@ -576,23 +811,51 @@ export function ParallelTranscript({
     return combined.filter((item) => item.source === sourceFilter);
   }, [entries, interimByChannel, sourceFilter]);
 
-  const leftSide: 'foreign' | 'es' = columnOrder === 'foreign-es' ? 'foreign' : 'es';
-  const rightSide: 'foreign' | 'es' = columnOrder === 'foreign-es' ? 'es' : 'foreign';
+  const isOriginalTranslation = layoutMode === 'original-translation';
 
-  const leftLangCode: DetectedLanguage = leftSide === 'foreign' ? foreignLangCode : 'es';
-  const rightLangCode: DetectedLanguage = rightSide === 'foreign' ? foreignLangCode : 'es';
+  const leftRole: ColumnRole = isOriginalTranslation
+    ? columnOrder === 'foreign-es'
+      ? 'original'
+      : 'translation'
+    : columnOrder === 'foreign-es'
+      ? 'foreign'
+      : 'es';
 
-  const leftTitle = leftSide === 'foreign' ? foreignTitle : 'Español';
-  const leftSubtitle = leftSide === 'foreign' ? foreignSubtitle : 'Español';
-  const rightTitle = rightSide === 'foreign' ? foreignTitle : 'Español';
-  const rightSubtitle = rightSide === 'foreign' ? foreignSubtitle : 'Español';
+  const rightRole: ColumnRole = isOriginalTranslation
+    ? columnOrder === 'foreign-es'
+      ? 'translation'
+      : 'original'
+    : columnOrder === 'foreign-es'
+      ? 'es'
+      : 'foreign';
 
-  const handleCopy = async (entry: TranscriptEntry, side: 'foreign' | 'es') => {
-    const text =
-      side === 'foreign' ? entry.foreignText || entry.rawText : entry.spanish || entry.rawText;
+  const getHeaderMeta = (role: ColumnRole) => {
+    if (role === 'original') {
+      return {
+        title: t('transcript.original'),
+        subtitle: t('transcript.andLangs', { a: langALabel, b: langBLabel, pair: pairShort }),
+      };
+    }
+    if (role === 'translation') {
+      return {
+        title: t('transcript.translation'),
+        subtitle: t('transcript.autoSubtitle', { pair: pairShort }),
+      };
+    }
+    if (role === 'foreign') {
+      return { title: langAMeta.nativeName, subtitle: langALabel };
+    }
+    return { title: langBMeta.nativeName, subtitle: langBLabel };
+  };
+
+  const leftMeta = getHeaderMeta(leftRole);
+  const rightMeta = getHeaderMeta(rightRole);
+
+  const handleCopy = async (entry: TranscriptEntry, role: ColumnRole, text: string) => {
+    if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      const key = `${entry.id}:${side}`;
+      const key = `${entry.id}:${role}`;
       setCopiedKey(key);
       setTimeout(() => {
         setCopiedKey((curr) => (curr === key ? null : curr));
@@ -602,11 +865,11 @@ export function ParallelTranscript({
     }
   };
 
-  const handleCopyAll = async (side: 'foreign' | 'es', fullText: string) => {
+  const handleCopyAll = async (role: ColumnRole, fullText: string) => {
     if (!fullText) return;
     try {
       await navigator.clipboard.writeText(fullText);
-      const key = `all:${side}`;
+      const key = `all:${role}`;
       setCopiedKey(key);
       setTimeout(() => {
         setCopiedKey((curr) => (curr === key ? null : curr));
@@ -615,24 +878,55 @@ export function ParallelTranscript({
       // Clipboard API unavailable
     }
   };
+
+  const swapLabel = isOriginalTranslation
+    ? t('transcript.swapOrigTransTitle')
+    : t('transcript.swapDualTitle', { pair: localizedPair });
 
   if (orderedRows.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="border-b border-[var(--app-border)] bg-[var(--app-bg)]">
-          <div className="mx-auto grid max-w-[1280px] grid-cols-1 md:grid-cols-2 md:divide-x md:divide-[var(--app-border)]">
-            <div className="flex items-center justify-between px-4 py-2.5 sm:px-6">
-              <h2 className="font-display text-xs font-semibold tracking-wide text-zinc-700 dark:text-zinc-300">
-                {leftTitle}
-              </h2>
-              <span className="text-xs text-zinc-400 dark:text-zinc-500">{leftSubtitle}</span>
+          <div className="relative mx-auto grid max-w-[1280px] grid-cols-1 md:grid-cols-2 md:divide-x md:divide-[var(--app-border)]">
+            <div className="flex min-h-[48px] items-center justify-between gap-2 px-4 py-2 sm:px-6 md:pr-9">
+              <div className="flex min-w-0 items-baseline gap-2">
+                <h2 className="font-display shrink-0 text-xs font-semibold tracking-wide text-zinc-700 dark:text-zinc-300">
+                  {leftMeta.title}
+                </h2>
+                <span className="truncate text-xs text-zinc-400 dark:text-zinc-500">
+                  {leftMeta.subtitle}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onSwapColumns}
+                title={swapLabel}
+                aria-label={swapLabel}
+                className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--app-border-strong)] bg-[var(--app-surface)] px-2 py-1 text-xs font-medium text-zinc-600 transition-colors hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-300 dark:hover:text-white md:hidden"
+              >
+                <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                <span>{t('transcript.swapSide')}</span>
+              </button>
             </div>
-            <div className="hidden items-center justify-between px-4 py-2.5 sm:px-6 md:flex">
-              <h2 className="font-display text-xs font-semibold tracking-wide text-zinc-700 dark:text-zinc-300">
-                {rightTitle}
+            <div className="hidden min-h-[48px] items-center justify-between gap-2 px-4 py-2 sm:px-6 md:flex md:pl-9">
+              <h2 className="font-display shrink-0 text-xs font-semibold tracking-wide text-zinc-700 dark:text-zinc-300">
+                {rightMeta.title}
               </h2>
-              <span className="text-xs text-zinc-400 dark:text-zinc-500">{rightSubtitle}</span>
+              <span className="truncate text-xs text-zinc-400 dark:text-zinc-500">
+                {rightMeta.subtitle}
+              </span>
             </div>
+
+            {/* Centered Swap Button between Left & Right Columns */}
+            <button
+              type="button"
+              onClick={onSwapColumns}
+              title={swapLabel}
+              aria-label={swapLabel}
+              className="absolute left-1/2 top-1/2 z-20 hidden h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-zinc-600 shadow-xs transition-all duration-150 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-300 dark:hover:border-blue-400 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 md:inline-flex"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
         </div>
 
@@ -643,13 +937,15 @@ export function ParallelTranscript({
             </div>
             <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-900 [text-wrap:balance] dark:text-zinc-100 sm:text-3xl">
               {isAnyListening
-                ? 'Escuchando en tiempo real'
-                : 'Traduce tu pantalla y tu micrófono en paralelo'}
+                ? t('transcript.emptyListeningTitle')
+                : t('transcript.emptyIdleTitle')}
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
-              {isAnyListening
-                ? `Escuchando ${foreignSubtitle} ↔ Español. La mitad superior (al menos 8 líneas) se mantiene nítida arriba y el historial inferior puede difuminarse con el botón «Borroso» para evitar distracciones.`
-                : `Activa el audio de tu pantalla, tu micrófono o ambos a la vez en ${foreignSubtitle} ↔ Español. Puedes ajustar el tamaño de letra, activar o desactivar el borroso y abrir Practice Mode.`}
+              {isOriginalTranslation
+                ? t('transcript.emptyOrigTransDesc', { pair: pairShort })
+                : isAnyListening
+                  ? t('transcript.emptyDualListeningDesc', { pair: localizedPair })
+                  : t('transcript.emptyDualIdleDesc', { pair: localizedPair })}
             </p>
 
             {!isAnyListening && (
@@ -660,7 +956,7 @@ export function ParallelTranscript({
                   className="inline-flex min-h-[42px] items-center gap-2 whitespace-nowrap rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:ring-offset-[#0B0D10]"
                 >
                   <Monitor className="h-4 w-4" aria-hidden="true" />
-                  <span>Escuchar pantalla</span>
+                  <span>{t('transcript.startScreen')}</span>
                 </button>
                 <button
                   type="button"
@@ -668,13 +964,13 @@ export function ParallelTranscript({
                   className="inline-flex min-h-[42px] items-center gap-2 whitespace-nowrap rounded-lg border border-zinc-300 bg-white px-5 py-2.5 text-sm font-medium text-zinc-800 transition-colors duration-150 hover:border-zinc-400 hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:border-[#2A303C] dark:bg-[#13161B] dark:text-zinc-100 dark:hover:border-zinc-600 dark:hover:bg-[#1A1E26] dark:focus-visible:ring-offset-[#0B0D10]"
                 >
                   <Mic className="h-4 w-4" aria-hidden="true" />
-                  <span>Escuchar micrófono</span>
+                  <span>{t('transcript.startMic')}</span>
                 </button>
               </div>
             )}
 
             <p className="mt-6 text-xs text-zinc-400 dark:text-zinc-500">
-              Al compartir pantalla o pestaña, marca «Compartir audio» en el diálogo del navegador.
+              {t('transcript.shareAudioHint')}
             </p>
           </div>
         </div>
@@ -683,12 +979,26 @@ export function ParallelTranscript({
   }
 
   return (
-    <div className="mx-auto grid min-h-0 w-full max-w-[1280px] flex-1 grid-cols-1 divide-y divide-[var(--app-border)] overflow-hidden md:grid-cols-2 md:divide-x md:divide-y-0">
+    <div className="relative mx-auto grid min-h-0 w-full max-w-[1280px] flex-1 grid-cols-1 divide-y divide-[var(--app-border)] overflow-hidden md:grid-cols-2 md:divide-x md:divide-y-0">
+      {/* Centered Swap Button between Left & Right Columns */}
+      <button
+        type="button"
+        onClick={onSwapColumns}
+        title={swapLabel}
+        aria-label={swapLabel}
+        className="absolute left-1/2 top-6 z-20 hidden h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--app-border-strong)] bg-[var(--app-surface)] text-zinc-600 shadow-xs transition-all duration-150 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:text-zinc-300 dark:hover:border-blue-400 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 md:inline-flex"
+      >
+        <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+
       <LanguageColumn
-        side={leftSide}
-        langCode={leftLangCode}
-        title={leftTitle}
-        subtitle={leftSubtitle}
+        side="left"
+        role={leftRole}
+        langACode={langACode}
+        langBCode={langBCode}
+        layoutMode={layoutMode}
+        title={leftMeta.title}
+        subtitle={leftMeta.subtitle}
         rows={orderedRows}
         displayMode={displayMode}
         fontSize={fontSize}
@@ -696,17 +1006,24 @@ export function ParallelTranscript({
         hoveredId={hoveredId}
         onHoverId={setHoveredId}
         copiedKey={copiedKey}
-        onCopy={(entry, side) => void handleCopy(entry, side)}
-        onCopyAll={(side, fullText) => void handleCopyAll(side, fullText)}
-        isTranslatingColumn={translatingColumn === leftSide}
+        onCopy={(entry, role, text) => void handleCopy(entry, role, text)}
+        onCopyAll={(role, fullText) => void handleCopyAll(role, fullText)}
+        isTranslatingColumn={
+          translatingColumn === 'all' || translatingColumn === leftRole
+        }
         onTranslateColumn={onTranslateColumn}
         isAnyListening={isAnyListening}
+        onSwapColumnsMobile={onSwapColumns}
+        swapLabel={swapLabel}
       />
       <LanguageColumn
-        side={rightSide}
-        langCode={rightLangCode}
-        title={rightTitle}
-        subtitle={rightSubtitle}
+        side="right"
+        role={rightRole}
+        langACode={langACode}
+        langBCode={langBCode}
+        layoutMode={layoutMode}
+        title={rightMeta.title}
+        subtitle={rightMeta.subtitle}
         rows={orderedRows}
         displayMode={displayMode}
         fontSize={fontSize}
@@ -714,9 +1031,11 @@ export function ParallelTranscript({
         hoveredId={hoveredId}
         onHoverId={setHoveredId}
         copiedKey={copiedKey}
-        onCopy={(entry, side) => void handleCopy(entry, side)}
-        onCopyAll={(side, fullText) => void handleCopyAll(side, fullText)}
-        isTranslatingColumn={translatingColumn === rightSide}
+        onCopy={(entry, role, text) => void handleCopy(entry, role, text)}
+        onCopyAll={(role, fullText) => void handleCopyAll(role, fullText)}
+        isTranslatingColumn={
+          translatingColumn === 'all' || translatingColumn === rightRole
+        }
         onTranslateColumn={onTranslateColumn}
         isAnyListening={isAnyListening}
       />

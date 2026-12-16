@@ -22,6 +22,8 @@ export interface CloudExportAccount {
   role: 'admin' | 'user';
   canUsePractice: boolean;
   canChangeAsrEngine: boolean;
+  canChangeTranslationEngine: boolean;
+  canUseOriginalTranslationMode: boolean;
   active: boolean;
   passwordHash: string;
   createdAt: string;
@@ -91,6 +93,8 @@ export async function pushAccountsToFirestore(firebaseUser: User): Promise<{
           role: acc.role,
           canUsePractice: Boolean(acc.canUsePractice),
           canChangeAsrEngine: Boolean(acc.canChangeAsrEngine),
+          canChangeTranslationEngine: Boolean(acc.canChangeTranslationEngine),
+          canUseOriginalTranslationMode: Boolean(acc.canUseOriginalTranslationMode),
           active: Boolean(acc.active),
           passwordHash: safeHash,
           ownerUid: firebaseUser.uid,
@@ -104,6 +108,8 @@ export async function pushAccountsToFirestore(firebaseUser: User): Promise<{
           role: acc.role,
           canUsePractice: Boolean(acc.canUsePractice),
           canChangeAsrEngine: Boolean(acc.canChangeAsrEngine),
+          canChangeTranslationEngine: Boolean(acc.canChangeTranslationEngine),
+          canUseOriginalTranslationMode: Boolean(acc.canUseOriginalTranslationMode),
           active: Boolean(acc.active),
           passwordHash: safeHash,
           ownerUid: firebaseUser.uid,
@@ -179,6 +185,8 @@ export async function pullAccountsFromFirestore(firebaseUser: User): Promise<{
         role: data.role === 'admin' ? 'admin' : 'user',
         canUsePractice: Boolean(data.canUsePractice),
         canChangeAsrEngine: Boolean(data.canChangeAsrEngine),
+        canChangeTranslationEngine: Boolean(data.canChangeTranslationEngine),
+        canUseOriginalTranslationMode: Boolean(data.canUseOriginalTranslationMode),
         active: data.active !== false,
         passwordHash: String(data.passwordHash || ''),
         createdAt: new Date().toISOString(),

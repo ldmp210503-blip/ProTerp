@@ -12,11 +12,13 @@ import {
   Type,
 } from '@google/genai';
 import type {
+  AppLocale,
   AppUser,
   AudioChannel,
   ClientWsMessage,
   DailyUsageReport,
   DetectedLanguage,
+  GlobalEngineSettings,
   GlossaryTerm,
   LanguagePair,
   LiveContextTurn,
@@ -33,18 +35,23 @@ import type {
 import {
   authenticateUser,
   bootstrapFirstRunAccounts,
+  changeOwnPassword,
   createManagedUser,
   deleteManagedUser,
   exportForCloudSync,
   getAuthStatus,
+  getGlobalEngineSettings,
   getUserDailyUsage,
   importFromCloudSync,
   issueSessionToken,
   listAdminUsersWithUsage,
+  markUserNotificationsRead,
   resetUserDailyUsage,
   revokeSessionToken,
   syncUserDailyUsage,
+  updateGlobalEngineSettings,
   updateManagedUser,
+  updateOwnProfile,
   verifySessionToken,
   getAdminAccount,
   type StoredAccountRecord,
@@ -58,6 +65,13 @@ import {
   listSharedGlossaryForUser,
   updateSharedGlossaryTerm,
 } from './server/glossaryStore.ts';
+import {
+  getLangMeta,
+  getPairMeta,
+  isAToBDirection,
+  isBToADirection,
+  normalizeLanguagePair,
+} from './src/lib/languagePairs.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,12 +153,20 @@ function formatTimestamp(date = new Date()): string {
   });
 }
 
-function getForeignLang(pair: LanguagePair): 'en' | 'pt' {
-  return pair === 'pt-es' ? 'pt' : 'en';
+function getForeignLang(pair: LanguagePair): DetectedLanguage {
+  return getPairMeta(pair).langA;
+}
+
+function getSecondLang(pair: LanguagePair): DetectedLanguage {
+  return getPairMeta(pair).langB;
 }
 
 function getForeignName(pair: LanguagePair): string {
-  return pair === 'pt-es' ? 'Portuguese' : 'English';
+  return getLangMeta(getPairMeta(pair).langA).englishName;
+}
+
+function getSecondName(pair: LanguagePair): string {
+  return getLangMeta(getPairMeta(pair).langB).englishName;
 }
 
 /**
@@ -255,73 +277,97 @@ const PT_COMMON_WORDS = new Set([
   'ele', 'ela', 'eles', 'elas', 'nós', 'nos', 'vai', 'vamos', 'vou', 'vai', 'começar', 'comecar',
 ]);
 
+const IT_COMMON_WORDS = new Set([
+  'il', 'lo', 'la', 'gli', 'le', 'un', 'uno', 'una', 'di', 'del', 'della', 'dei', 'delle', 'che',
+  'non', 'per', 'con', 'su', 'tra', 'fra', 'ciao', 'buongiorno', 'buonasera', 'grazie', 'prego',
+  'scusa', 'scusi', 'sono', 'siamo', 'siete', 'sei', 'era', 'essere', 'avere', 'ho', 'hai', 'ha',
+  'abbiamo', 'avete', 'hanno', 'questo', 'questa', 'questi', 'queste', 'quello', 'quella', 'come',
+  'dove', 'quando', 'perché', 'perche', 'chi', 'cosa', 'quale', 'quanto', 'molto', 'poco', 'bene',
+  'male', 'tutto', 'tutta', 'tutti', 'tutte', 'sempre', 'mai', 'anche', 'ancora', 'adesso', 'ora',
+  'oggi', 'domani', 'ieri', 'qui', 'qua', 'lì', 'sì', 'si', 'lei', 'lui', 'noi', 'voi', 'loro',
+  'mio', 'mia', 'tuo', 'tua', 'suo', 'sua', 'nostro', 'vostro', 'posso', 'può', 'puo', 'possiamo',
+  'voglio', 'vuole', 'devo', 'deve', 'bisogno', 'appuntamento', 'dottore', 'medico', 'paziente',
+  'dolore', 'sintomi', 'medicina', 'ricetta', 'assicurazione', 'data', 'nascita', 'nome', 'cognome',
+  'telefono', 'indirizzo', 'numero', 'perfetto', 'certo', 'va', 'bene', 'problema', 'primo',
+  'secondo', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato', 'domenica',
+  'gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre',
+  'ottobre', 'novembre', 'dicembre', 'disponibilità', 'confermare', 'verificare', 'aspettare',
+  'momento', 'parlare', 'dire', 'fare', 'andare', 'venire', 'prendere', 'vedere', 'sapere',
+]);
+
+const WORD_SETS_BY_LANG: Record<DetectedLanguage, Set<string>> = {
+  en: EN_COMMON_WORDS,
+  es: ES_COMMON_WORDS,
+  pt: PT_COMMON_WORDS,
+  it: IT_COMMON_WORDS,
+};
+
 function scoreLanguageSignals(text: string, pair: LanguagePair): LanguageSignals {
-  const foreign = getForeignLang(pair);
+  const meta = getPairMeta(pair);
+  const langA = meta.langA;
+  const langB = meta.langB;
+  const setA = WORD_SETS_BY_LANG[langA];
+  const setB = WORD_SETS_BY_LANG[langB];
+
   const words = text
     .toLowerCase()
-    .replace(/['’]/g, '')
-    .split(/[^a-záéíóúüñàâãêôõç]+/)
+    .replace(/['’]/g, ' ')
+    .split(/[^a-záéíóúüñàâãêôõçìòù]+/)
     .filter(Boolean);
 
-  let foreignScore = 0;
-  let esScore = 0;
-  let esAccentedWords = 0;
-  let ptAccentedWords = 0;
+  let foreignScore = 0; // langA score
+  let esScore = 0; // langB score
+  let accentA = 0;
+  let accentB = 0;
+
+  const weight = langA === 'en' || langB === 'en' ? 1.2 : 1.5;
 
   for (const w of words) {
-    if (pair === 'pt-es') {
-      const isPt = PT_COMMON_WORDS.has(w);
-      const isEs = ES_COMMON_WORDS.has(w);
-      if (isPt && !isEs) foreignScore += 1.5;
-      else if (isEs && !isPt) esScore += 1.5;
-      if (/[ãõç]/i.test(w)) {
-        ptAccentedWords += 1;
-        foreignScore += 2;
-      }
-      if (/ñ/i.test(w)) {
-        esAccentedWords += 1;
-        esScore += 2;
-      }
-    } else {
-      const isEn = EN_COMMON_WORDS.has(w);
-      const isEs = ES_COMMON_WORDS.has(w);
-      if (isEn && !isEs) foreignScore += 1.2;
-      else if (isEs && !isEn) esScore += 1.2;
-      else if (isEn && isEs) {
-        // Shared words like "no", "a", "me" do not bias either side
-      }
-      if (/[áéíóúüñ]/i.test(w)) {
-        esAccentedWords += 1;
-        esScore += 1.6;
-      }
+    const inA = setA.has(w);
+    const inB = setB.has(w);
+    if (inA && !inB) foreignScore += weight;
+    else if (inB && !inA) esScore += weight;
+
+    // Language-specific diacritics / orthography cues
+    if (langA === 'pt' && /[ãõç]/i.test(w)) {
+      accentA += 1;
+      foreignScore += 2;
+    } else if (langA === 'it' && /[ìòù]/i.test(w)) {
+      accentA += 1;
+      foreignScore += 1.8;
+    }
+
+    if (langB === 'es' && (/ñ/i.test(w) || (langA === 'en' && /[áéíóúüñ]/i.test(w)))) {
+      accentB += 1;
+      esScore += langA === 'en' ? 1.6 : 2;
     }
   }
 
-  if (/[¿¡]/.test(text)) {
-    esScore += 1.5;
+  if (langB === 'es' && /[¿¡]/.test(text)) {
+    esScore += 1.8;
+  }
+  if (langA === 'it' && /\b(dell|nell|sull|all|l|un)['’]/i.test(text)) {
+    foreignScore += 1.6;
   }
 
-  const dominant: DetectedLanguage = esScore > foreignScore ? 'es' : foreign;
+  const dominant: DetectedLanguage = esScore > foreignScore ? langB : langA;
 
-  // Mixed-language utterances (e.g. "Okay, está bien. All right, so the next availability...")
-  // occur frequently in live bilingual calls and must NEVER misclassify the whole block as one side.
   const isMixed =
     (foreignScore >= 2.2 && esScore >= 2.2) ||
-    (pair === 'en-es' && foreignScore >= 3 && esAccentedWords >= 1) ||
-    (pair === 'en-es' && esScore >= 3 && foreignScore >= 2.4) ||
-    (pair === 'pt-es' && foreignScore >= 3 && esAccentedWords >= 1) ||
-    (pair === 'pt-es' && esScore >= 3 && ptAccentedWords >= 1);
+    (foreignScore >= 3 && accentB >= 1) ||
+    (esScore >= 3 && accentA >= 1) ||
+    (esScore >= 3 && foreignScore >= 2.4);
 
   let confident: DetectedLanguage | null = null;
   if (!isMixed) {
-    if (foreignScore >= 2.2 && esScore === 0 && esAccentedWords === 0) {
-      confident = foreign;
-    } else if (esScore >= 2.2 && foreignScore === 0 && ptAccentedWords === 0) {
-      confident = 'es';
+    if (foreignScore >= 2.2 && esScore === 0 && accentB === 0) {
+      confident = langA;
+    } else if (esScore >= 2.2 && foreignScore === 0 && accentA === 0) {
+      confident = langB;
     } else if (words.length >= 5 && foreignScore >= esScore * 2.5 && foreignScore >= 4) {
-      confident = foreign;
+      confident = langA;
     } else if (words.length >= 5 && esScore >= foreignScore * 2.5 && esScore >= 4) {
-      confident = 'es';
+      confident = langB;
     }
   }
 
@@ -340,9 +386,9 @@ function guessLanguageHeuristic(
   pair: LanguagePair,
   direction: TranslationDirection
 ): DetectedLanguage {
-  if (direction === 'en-es') return 'en';
-  if (direction === 'pt-es') return 'pt';
-  if (direction === 'es-en' || direction === 'es-pt') return 'es';
+  const meta = getPairMeta(pair);
+  if (isAToBDirection(pair, direction)) return meta.langA;
+  if (isBToADirection(pair, direction)) return meta.langB;
   return scoreLanguageSignals(text, pair).dominant;
 }
 
@@ -445,8 +491,8 @@ function restoreGlossaryPlaceholders(text: string, replacements: Map<string, str
 
 async function callGoogleClients5Translate(
   text: string,
-  sourceLang: 'auto' | 'en' | 'pt' | 'es',
-  targetLang: 'en' | 'pt' | 'es'
+  sourceLang: 'auto' | DetectedLanguage,
+  targetLang: DetectedLanguage
 ): Promise<{ text: string; detectedSourceLang: string }> {
   const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${sourceLang}&tl=${targetLang}&q=${encodeURIComponent(text)}`;
   const res = await fetch(url, {
@@ -474,8 +520,8 @@ async function callGoogleClients5Translate(
 
 async function callGoogleNeuralTranslate(
   text: string,
-  sourceLang: 'auto' | 'en' | 'pt' | 'es',
-  targetLang: 'en' | 'pt' | 'es'
+  sourceLang: 'auto' | DetectedLanguage,
+  targetLang: DetectedLanguage
 ): Promise<{ text: string; detectedSourceLang: string }> {
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sourceLang}&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
   const res = await fetch(url, {
@@ -497,8 +543,8 @@ async function callGoogleNeuralTranslate(
 async function callGoogleFastEndpoint(
   mode: 'express' | 'gtx',
   text: string,
-  sourceLang: 'auto' | 'en' | 'pt' | 'es',
-  targetLang: 'en' | 'pt' | 'es'
+  sourceLang: 'auto' | DetectedLanguage,
+  targetLang: DetectedLanguage
 ): Promise<{ text: string; detectedSourceLang: string }> {
   if (mode === 'express') {
     try {
@@ -523,11 +569,12 @@ async function translateWithGoogleEngine(
   contextPacket: TranslationContextPacket
 ): Promise<TranslationResult> {
   const trimmed = rawText.trim();
-  const foreign = getForeignLang(pair);
+  const langA = getForeignLang(pair);
+  const langB = getSecondLang(pair);
   const engineUsed: TranslationEngine = mode === 'gtx' ? 'google-gtx' : 'google-translate';
   if (!trimmed) {
     return {
-      detectedLanguage: foreign,
+      detectedLanguage: langA,
       foreignText: '',
       spanish: '',
       engineUsed,
@@ -548,15 +595,15 @@ async function translateWithGoogleEngine(
   const finalizeResult = (det: DetectedLanguage, translatedRaw: string): TranslationResult => {
     const restored = restoreGlossaryPlaceholders(translatedRaw, replacements).trim() || trimmed;
     const result: TranslationResult =
-      det === 'es'
+      det === langB
         ? {
-            detectedLanguage: 'es',
+            detectedLanguage: langB,
             foreignText: restored,
             spanish: trimmed,
             engineUsed,
           }
         : {
-            detectedLanguage: foreign,
+            detectedLanguage: langA,
             foreignText: trimmed,
             spanish: restored,
             engineUsed,
@@ -567,33 +614,31 @@ async function translateWithGoogleEngine(
     return result;
   };
 
-  if (direction === 'en-es' || direction === 'pt-es') {
-    const out = await callGoogleFastEndpoint(mode, masked, foreign, 'es');
-    return finalizeResult(foreign, out.text);
+  if (isAToBDirection(pair, direction)) {
+    const out = await callGoogleFastEndpoint(mode, masked, langA, langB);
+    return finalizeResult(langA, out.text);
   }
 
-  if (direction === 'es-en' || direction === 'es-pt') {
-    const out = await callGoogleFastEndpoint(mode, masked, 'es', foreign);
-    return finalizeResult('es', out.text);
+  if (isBToADirection(pair, direction)) {
+    const out = await callGoogleFastEndpoint(mode, masked, langB, langA);
+    return finalizeResult(langB, out.text);
   }
 
   const signals = scoreLanguageSignals(trimmed, pair);
 
-  // Mixed-language bilingual utterance (e.g., "Okay, está bien. All right, so the next availability..."):
-  // Translate cleanly into BOTH languages in parallel so neither column shows untranslated foreign text!
+  // Mixed-language bilingual utterance: translate cleanly into BOTH sides in parallel
   if (signals.isMixed) {
-    const [toEs, toForeign] = await Promise.all([
-      callGoogleFastEndpoint(mode, masked, foreign, 'es'),
-      callGoogleFastEndpoint(mode, masked, 'es', foreign),
+    const [toB, toA] = await Promise.all([
+      callGoogleFastEndpoint(mode, masked, langA, langB),
+      callGoogleFastEndpoint(mode, masked, langB, langA),
     ]);
-    const cleanEs = applyFormalUstedSpanish(
-      restoreGlossaryPlaceholders(toEs.text, replacements).trim() || trimmed
-    );
-    const cleanForeign = restoreGlossaryPlaceholders(toForeign.text, replacements).trim() || trimmed;
+    const rawB = restoreGlossaryPlaceholders(toB.text, replacements).trim() || trimmed;
+    const cleanB = langB === 'es' ? applyFormalUstedSpanish(rawB) : rawB;
+    const cleanA = restoreGlossaryPlaceholders(toA.text, replacements).trim() || trimmed;
     const result: TranslationResult = {
       detectedLanguage: signals.dominant,
-      foreignText: cleanForeign,
-      spanish: cleanEs,
+      foreignText: cleanA,
+      spanish: cleanB,
       engineUsed,
     };
     if (cacheable) {
@@ -603,31 +648,31 @@ async function translateWithGoogleEngine(
   }
 
   // High-confidence single-language fast path
-  if (signals.confident === foreign) {
-    const out = await callGoogleFastEndpoint(mode, masked, foreign, 'es');
-    return finalizeResult(foreign, out.text);
+  if (signals.confident === langA) {
+    const out = await callGoogleFastEndpoint(mode, masked, langA, langB);
+    return finalizeResult(langA, out.text);
   }
-  if (signals.confident === 'es') {
-    const out = await callGoogleFastEndpoint(mode, masked, 'es', foreign);
-    return finalizeResult('es', out.text);
+  if (signals.confident === langB) {
+    const out = await callGoogleFastEndpoint(mode, masked, langB, langA);
+    return finalizeResult(langB, out.text);
   }
 
   // Uncertain short phrase: guess dominant direction and let Google detect accurately
-  const firstTarget: 'en' | 'pt' | 'es' = signals.dominant === 'es' ? foreign : 'es';
+  const firstTarget: DetectedLanguage = signals.dominant === langB ? langA : langB;
   const firstCall = await callGoogleFastEndpoint(mode, masked, 'auto', firstTarget);
-  const detectedIsSpanish = firstCall.detectedSourceLang.startsWith('es');
+  const detectedIsB = firstCall.detectedSourceLang.startsWith(langB);
 
-  if (detectedIsSpanish && firstTarget === 'es') {
-    const flipped = await callGoogleFastEndpoint(mode, masked, 'es', foreign);
-    return finalizeResult('es', flipped.text);
+  if (detectedIsB && firstTarget === langB) {
+    const flipped = await callGoogleFastEndpoint(mode, masked, langB, langA);
+    return finalizeResult(langB, flipped.text);
   }
-  if (!detectedIsSpanish && firstTarget !== 'es') {
-    const flipped = await callGoogleFastEndpoint(mode, masked, foreign, 'es');
-    return finalizeResult(foreign, flipped.text);
+  if (!detectedIsB && firstTarget === langA) {
+    const flipped = await callGoogleFastEndpoint(mode, masked, langA, langB);
+    return finalizeResult(langA, flipped.text);
   }
 
   void contextPacket;
-  return finalizeResult(detectedIsSpanish ? 'es' : foreign, firstCall.text);
+  return finalizeResult(detectedIsB ? langB : langA, firstCall.text);
 }
 
 function splitForMyMemory(text: string, maxLen = 430): string[] {
@@ -647,8 +692,8 @@ function splitForMyMemory(text: string, maxLen = 430): string[] {
 
 async function callMyMemoryTranslate(
   text: string,
-  sourceLang: 'en' | 'pt' | 'es',
-  targetLang: 'en' | 'pt' | 'es'
+  sourceLang: DetectedLanguage,
+  targetLang: DetectedLanguage
 ): Promise<string> {
   const parts = splitForMyMemory(text);
   const translatedParts = await Promise.all(
@@ -682,9 +727,10 @@ async function translateWithMyMemory(
   glossary: GlossaryTerm[]
 ): Promise<TranslationResult> {
   const trimmed = rawText.trim();
-  const foreign = getForeignLang(pair);
+  const langA = getForeignLang(pair);
+  const langB = getSecondLang(pair);
   if (!trimmed) {
-    return { detectedLanguage: foreign, foreignText: '', spanish: '', engineUsed: 'mymemory' };
+    return { detectedLanguage: langA, foreignText: '', spanish: '', engineUsed: 'mymemory' };
   }
 
   const cacheable = trimmed.length <= 120;
@@ -701,43 +747,42 @@ async function translateWithMyMemory(
 
   let result: TranslationResult;
 
-  if (direction === 'en-es' || direction === 'pt-es') {
-    const raw = await callMyMemoryTranslate(masked, foreign, 'es');
+  if (isAToBDirection(pair, direction)) {
+    const raw = await callMyMemoryTranslate(masked, langA, langB);
     result = {
-      detectedLanguage: foreign,
+      detectedLanguage: langA,
       foreignText: trimmed,
       spanish: restoreGlossaryPlaceholders(raw, replacements).trim() || trimmed,
       engineUsed: 'mymemory',
     };
-  } else if (direction === 'es-en' || direction === 'es-pt') {
-    const raw = await callMyMemoryTranslate(masked, 'es', foreign);
+  } else if (isBToADirection(pair, direction)) {
+    const raw = await callMyMemoryTranslate(masked, langB, langA);
     result = {
-      detectedLanguage: 'es',
+      detectedLanguage: langB,
       foreignText: restoreGlossaryPlaceholders(raw, replacements).trim() || trimmed,
       spanish: trimmed,
       engineUsed: 'mymemory',
     };
   } else if (signals.isMixed) {
-    const [rawEs, rawForeign] = await Promise.all([
-      callMyMemoryTranslate(masked, foreign, 'es'),
-      callMyMemoryTranslate(masked, 'es', foreign),
+    const [rawB, rawA] = await Promise.all([
+      callMyMemoryTranslate(masked, langA, langB),
+      callMyMemoryTranslate(masked, langB, langA),
     ]);
+    const restoredB = restoreGlossaryPlaceholders(rawB, replacements).trim() || trimmed;
     result = {
       detectedLanguage: signals.dominant,
-      foreignText: restoreGlossaryPlaceholders(rawForeign, replacements).trim() || trimmed,
-      spanish: applyFormalUstedSpanish(
-        restoreGlossaryPlaceholders(rawEs, replacements).trim() || trimmed
-      ),
+      foreignText: restoreGlossaryPlaceholders(rawA, replacements).trim() || trimmed,
+      spanish: langB === 'es' ? applyFormalUstedSpanish(restoredB) : restoredB,
       engineUsed: 'mymemory',
     };
   } else {
     const det = signals.dominant;
-    const raw = await callMyMemoryTranslate(masked, det, det === 'es' ? foreign : 'es');
+    const raw = await callMyMemoryTranslate(masked, det, det === langB ? langA : langB);
     const restored = restoreGlossaryPlaceholders(raw, replacements).trim() || trimmed;
     result =
-      det === 'es'
-        ? { detectedLanguage: 'es', foreignText: restored, spanish: trimmed, engineUsed: 'mymemory' }
-        : { detectedLanguage: foreign, foreignText: trimmed, spanish: restored, engineUsed: 'mymemory' };
+      det === langB
+        ? { detectedLanguage: langB, foreignText: restored, spanish: trimmed, engineUsed: 'mymemory' }
+        : { detectedLanguage: langA, foreignText: trimmed, spanish: restored, engineUsed: 'mymemory' };
   }
 
   if (cacheable) {
@@ -747,47 +792,48 @@ async function translateWithMyMemory(
 }
 
 /**
- * Post-translation integrity guard: ensures the Spanish column never ends up predominantly
- * in English/Portuguese (or vice versa) on mixed-language or misdetected utterances.
+ * Post-translation integrity guard: ensures Side B never ends up predominantly
+ * in Side A's language (or vice versa) on mixed-language or misdetected utterances.
  */
 async function enforceDistinctLanguageSides(
   result: TranslationResult,
   pair: LanguagePair,
   glossary: GlossaryTerm[]
 ): Promise<TranslationResult> {
-  const foreign = getForeignLang(pair);
+  const langA = getForeignLang(pair);
+  const langB = getSecondLang(pair);
   let { detectedLanguage, foreignText, spanish } = result;
 
-  const esSignals = scoreLanguageSignals(spanish, pair);
-  const foreignSignals = scoreLanguageSignals(foreignText, pair);
+  const sideBSignals = scoreLanguageSignals(spanish, pair);
+  const sideASignals = scoreLanguageSignals(foreignText, pair);
 
-  const spanishLooksForeign =
-    esSignals.wordCount >= 4 && esSignals.foreignScore >= esSignals.esScore + 2.8;
-  const foreignLooksSpanish =
-    foreignSignals.wordCount >= 4 && foreignSignals.esScore >= foreignSignals.foreignScore + 2.8;
+  const sideBLooksLikeA =
+    sideBSignals.wordCount >= 4 && sideBSignals.foreignScore >= sideBSignals.esScore + 2.8;
+  const sideALooksLikeB =
+    sideASignals.wordCount >= 4 && sideASignals.esScore >= sideASignals.foreignScore + 2.8;
 
-  if (!spanishLooksForeign && !foreignLooksSpanish) {
+  if (!sideBLooksLikeA && !sideALooksLikeB) {
     return result;
   }
 
   try {
-    if (spanishLooksForeign) {
+    if (sideBLooksLikeA) {
       const { masked, replacements } = protectGlossaryPlaceholders(spanish, glossary);
-      const fixed = await callGoogleFastEndpoint('express', masked, foreign, 'es');
+      const fixed = await callGoogleFastEndpoint('express', masked, langA, langB);
       const restored = restoreGlossaryPlaceholders(fixed.text, replacements).trim();
       if (restored) {
-        spanish = applyFormalUstedSpanish(restored);
-        detectedLanguage = foreign;
+        spanish = langB === 'es' ? applyFormalUstedSpanish(restored) : restored;
+        detectedLanguage = langA;
       }
     }
-    if (foreignLooksSpanish) {
+    if (sideALooksLikeB) {
       const { masked, replacements } = protectGlossaryPlaceholders(foreignText, glossary);
-      const fixed = await callGoogleFastEndpoint('express', masked, 'es', foreign);
+      const fixed = await callGoogleFastEndpoint('express', masked, langB, langA);
       const restored = restoreGlossaryPlaceholders(fixed.text, replacements).trim();
       if (restored) {
         foreignText = restored;
-        if (!spanishLooksForeign) {
-          detectedLanguage = 'es';
+        if (!sideBLooksLikeA) {
+          detectedLanguage = langB;
         }
       }
     }
@@ -806,7 +852,8 @@ async function enforceDistinctLanguageSides(
 
 function formatGeminiContextBlock(
   ctx: TranslationContextPacket,
-  foreignCodeLabel: string,
+  langACodeLabel: string,
+  langBCodeLabel: string,
   compact = false
 ): string {
   if (!ctx.enabled) return '';
@@ -836,7 +883,7 @@ function formatGeminiContextBlock(
   if (hasTurns) {
     ctx.turns.slice(-maxTurns).forEach((t) => {
       const sp = t.source === 'screen' ? 'S' : 'M';
-      lines.push(`[${sp}] ${foreignCodeLabel}: ${t.foreignText} | ES: ${t.spanish}`);
+      lines.push(`[${sp}] ${langACodeLabel}: ${t.foreignText} | ${langBCodeLabel}: ${t.spanish}`);
     });
   }
   if (hasOtherLive && ctx.otherChannelLiveText) {
@@ -868,12 +915,14 @@ async function distillConversationBrief(
   turns: LiveContextTurn[],
   previousBrief: { topic: string; summary: string; keyTerms: string[] }
 ): Promise<{ topic: string; summary: string; keyTerms: string[] }> {
-  const foreignLabel = pair === 'pt-es' ? 'PT' : 'EN';
+  const meta = getPairMeta(pair);
+  const labelA = getLangMeta(meta.langA).short;
+  const labelB = getLangMeta(meta.langB).short;
   const transcriptLines = turns
     .slice(-14)
     .map((t, idx) => {
       const speaker = t.source === 'screen' ? 'Pantalla' : 'Micrófono';
-      return `${idx + 1}. [${speaker}] ${foreignLabel}: ${t.foreignText} | ES: ${t.spanish}`;
+      return `${idx + 1}. [${speaker}] ${labelA}: ${t.foreignText} | ${labelB}: ${t.spanish}`;
     })
     .join('\n');
 
@@ -964,15 +1013,18 @@ async function translateWithGeminiModel(
   options: TranslateStreamOptions = {}
 ): Promise<TranslationResult> {
   const trimmed = rawText.trim();
-  const foreign = getForeignLang(pair);
-  const foreignName = getForeignName(pair);
-  const foreignTag = foreign === 'pt' ? 'PT' : 'EN';
+  const langA = getForeignLang(pair);
+  const langB = getSecondLang(pair);
+  const langAName = getForeignName(pair);
+  const langBName = getSecondName(pair);
+  const tagA = getLangMeta(langA).short;
+  const tagB = getLangMeta(langB).short;
   const engineUsed: TranslationEngine =
     modelId === 'gemini-4-hydrogen' ? 'gemini-flash' : 'gemini-lite';
   const thinkingLevel = modelId === 'gemini-4-hydrogen' ? 'low' : 'minimal';
 
   if (!trimmed) {
-    return { detectedLanguage: foreign, foreignText: '', spanish: '', engineUsed };
+    return { detectedLanguage: langA, foreignText: '', spanish: '', engineUsed };
   }
 
   // Sub-millisecond cache hit for repeated short interpreter phrases within the same context
@@ -990,39 +1042,40 @@ async function translateWithGeminiModel(
   // Fast-path: if auto mode has an unmistakable source language, skip prefix tagging for lower latency
   const confidentAutoLang =
     direction === 'auto' ? detectConfidentLanguage(trimmed, pair) : null;
-  const isExplicitForeignToEs =
-    direction === 'en-es' || direction === 'pt-es' || confidentAutoLang === foreign;
-  const isExplicitEsToForeign =
-    direction === 'es-en' || direction === 'es-pt' || confidentAutoLang === 'es';
-  const isAuto = !isExplicitForeignToEs && !isExplicitEsToForeign;
+  const isExplicitAToB = isAToBDirection(pair, direction) || confidentAutoLang === langA;
+  const isExplicitBToA = isBToADirection(pair, direction) || confidentAutoLang === langB;
+  const isAuto = !isExplicitAToB && !isExplicitBToA;
 
   const glossaryBlock = buildCompactGlossaryBlock(glossary);
   const contextBlock = formatGeminiContextBlock(
     contextPacket,
-    foreignTag,
+    tagA,
+    tagB,
     Boolean(options.compactContext)
   );
 
   const formalUstedRule =
-    'FORMAL ADDRESS RULE (MANDATORY): Whenever translating English "you / your / yourself" or Portuguese "você / seu / sua" into Spanish, ALWAYS use formal Spanish "usted" (usted, su, sus, le, se, formal 3rd-person singular verbs like "puede", "tiene", "está", "quiere", "necesita", "dígame"). NEVER use informal "tú" or "vos".';
+    langB === 'es'
+      ? 'FORMAL ADDRESS RULE (MANDATORY): Whenever translating into Spanish, ALWAYS use formal Spanish "usted" (usted, su, sus, le, se, formal 3rd-person singular verbs like "puede", "tiene", "está", "quiere", "necesita", "dígame"). NEVER use informal "tú" or "vos".'
+      : '';
 
   let systemInstruction: string;
-  if (isExplicitForeignToEs) {
+  if (isExplicitAToB) {
     systemInstruction = [
-      `Certified ${foreignName}->Spanish simultaneous interpreter.`,
-      'Translate the live speech input faithfully into natural Spanish. Keep every number, dosage, name, and medical/technical term exact; fix minor ASR homophones using context.',
+      `Certified ${langAName}->${langBName} simultaneous interpreter.`,
+      `Translate the live speech input faithfully into natural ${langBName}. Keep every number, dosage, name, and medical/technical term exact; fix minor ASR homophones using context.`,
       formalUstedRule,
-      'Output ONLY the Spanish translation — no quotes, no preamble, no source repetition.',
+      `Output ONLY the ${langBName} translation — no quotes, no preamble, no source repetition.`,
       glossaryBlock,
       contextBlock,
     ]
       .filter(Boolean)
       .join('\n');
-  } else if (isExplicitEsToForeign) {
+  } else if (isExplicitBToA) {
     systemInstruction = [
-      `Certified Spanish->${foreignName} simultaneous interpreter.`,
-      `Translate the live speech input faithfully into natural ${foreignName}. Keep every number, dosage, name, and medical/technical term exact; fix minor ASR homophones using context.`,
-      `Output ONLY the ${foreignName} translation — no quotes, no preamble, no source repetition.`,
+      `Certified ${langBName}->${langAName} simultaneous interpreter.`,
+      `Translate the live speech input faithfully into natural ${langAName}. Keep every number, dosage, name, and medical/technical term exact; fix minor ASR homophones using context.`,
+      `Output ONLY the ${langAName} translation — no quotes, no preamble, no source repetition.`,
       glossaryBlock,
       contextBlock,
     ]
@@ -1030,9 +1083,9 @@ async function translateWithGeminiModel(
       .join('\n');
   } else {
     systemInstruction = [
-      `Certified ${foreignName}<->Spanish simultaneous interpreter.`,
-      `If the input is in ${foreignName}, translate it into natural Spanish and prefix your output with "TO_ES|" (example: TO_ES|Hola).`,
-      `If the input is in Spanish, translate it into natural ${foreignName} and prefix your output with "TO_${foreignTag}|" (example: TO_${foreignTag}|Hello).`,
+      `Certified ${langAName}<->${langBName} simultaneous interpreter.`,
+      `If the input is in ${langAName}, translate it into natural ${langBName} and prefix your output with "TO_${tagB}|".`,
+      `If the input is in ${langBName}, translate it into natural ${langAName} and prefix your output with "TO_${tagA}|".`,
       formalUstedRule,
       'Keep every number, dosage, name, and medical/technical term exact; fix minor ASR homophones using context. Output ONLY the prefix and translation — no quotes, no notes, no source repetition.',
       glossaryBlock,
@@ -1042,16 +1095,16 @@ async function translateWithGeminiModel(
       .join('\n');
   }
 
-  let detectedLanguage: DetectedLanguage = isExplicitForeignToEs
-    ? foreign
-    : isExplicitEsToForeign
-      ? 'es'
+  let detectedLanguage: DetectedLanguage = isExplicitAToB
+    ? langA
+    : isExplicitBToA
+      ? langB
       : guessLanguageHeuristic(trimmed, pair, 'auto');
 
   const parseAutoTag = (tagRaw: string): DetectedLanguage | null => {
     const tag = tagRaw.trim().toUpperCase();
-    if (tag === 'TO_ES') return foreign;
-    if (tag === `TO_${foreignTag}`) return 'es';
+    if (tag === `TO_${tagB}`) return langA;
+    if (tag === `TO_${tagA}`) return langB;
     return null;
   };
 
@@ -1061,9 +1114,9 @@ async function translateWithGeminiModel(
 
   const buildSides = (body: string, det: DetectedLanguage) => {
     const clean = body.trimStart();
-    return det === 'es'
-      ? { detectedLanguage: 'es' as DetectedLanguage, foreignText: clean, spanish: trimmed }
-      : { detectedLanguage: foreign as DetectedLanguage, foreignText: trimmed, spanish: clean };
+    return det === langB
+      ? { detectedLanguage: langB, foreignText: clean, spanish: trimmed }
+      : { detectedLanguage: langA, foreignText: trimmed, spanish: clean };
   };
 
   if (options.onDelta) {
@@ -1153,7 +1206,7 @@ async function translateWithGeminiModel(
     translatedOut &&
     translatedOut.toLowerCase() === trimmed.toLowerCase()
   ) {
-    const targetLangName = detectedLanguage === 'es' ? foreignName : 'Spanish';
+    const targetLangName = detectedLanguage === langB ? langAName : langBName;
     const fix = await ai.interactions.create({
       model: 'gemini-3.5-flash-lite',
       store: false,
@@ -1288,24 +1341,8 @@ async function translateTextPrecision(
       );
     }
   } else if (engine === 'gemini-flash') {
-    // Live in-flight previews stream on Flash Lite for speed; finalized statements use Gemini 4 Flash
-    const targetModel = options.isPreview ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
-    try {
-      rawResult = await withTimeout(
-        translateWithGeminiModel(
-          targetModel,
-          trimmed,
-          pair,
-          direction,
-          glossary,
-          contextPacket,
-          options
-        ),
-        targetModel === 'gemini-4-hydrogen' ? 12000 : 9500,
-        targetModel
-      );
-    } catch (err) {
-      console.warn(`[${targetModel}] slow/busy, falling back to Google Express:`, err);
+    // Use zero-credit Google Express for fast live interim previews; call Gemini 4 Flash ONCE on finalized statements
+    if (options.isPreview) {
       rawResult = await translateWithGoogleEngine(
         'express',
         trimmed,
@@ -1314,25 +1351,36 @@ async function translateTextPrecision(
         glossary,
         contextPacket
       );
+    } else {
+      try {
+        rawResult = await withTimeout(
+          translateWithGeminiModel(
+            'gemini-4-hydrogen',
+            trimmed,
+            pair,
+            direction,
+            glossary,
+            contextPacket,
+            options
+          ),
+          12000,
+          'gemini-4-hydrogen'
+        );
+      } catch (err) {
+        console.warn('[gemini-4-hydrogen] slow/busy, falling back to Google Express:', err);
+        rawResult = await translateWithGoogleEngine(
+          'express',
+          trimmed,
+          pair,
+          direction,
+          glossary,
+          contextPacket
+        );
+      }
     }
   } else {
-    // gemini-lite (Gemini 3.5 Flash Lite with live context + automatic fast fallback)
-    try {
-      rawResult = await withTimeout(
-        translateWithGeminiModel(
-          'gemini-3.5-flash-lite',
-          trimmed,
-          pair,
-          direction,
-          glossary,
-          contextPacket,
-          options
-        ),
-        10000,
-        'gemini-3.5-flash-lite'
-      );
-    } catch (err) {
-      console.warn('[Gemini Flash Lite] slow/busy, falling back to Google Express:', err);
+    // gemini-lite: zero-credit Google Express for live interim previews; Gemini 3.5 Flash Lite ONCE on finalized statements
+    if (options.isPreview) {
       rawResult = await translateWithGoogleEngine(
         'express',
         trimmed,
@@ -1341,12 +1389,38 @@ async function translateTextPrecision(
         glossary,
         contextPacket
       );
+    } else {
+      try {
+        rawResult = await withTimeout(
+          translateWithGeminiModel(
+            'gemini-3.5-flash-lite',
+            trimmed,
+            pair,
+            direction,
+            glossary,
+            contextPacket,
+            options
+          ),
+          10000,
+          'gemini-3.5-flash-lite'
+        );
+      } catch (err) {
+        console.warn('[Gemini Flash Lite] slow/busy, falling back to Google Express:', err);
+        rawResult = await translateWithGoogleEngine(
+          'express',
+          trimmed,
+          pair,
+          direction,
+          glossary,
+          contextPacket
+        );
+      }
     }
   }
 
   const distinct = await enforceDistinctLanguageSides(rawResult, pair, glossary);
-  // Always enforce formal "usted" in translated Spanish output (when source was English/Portuguese)
-  if (distinct.detectedLanguage !== 'es' && distinct.spanish) {
+  // Always enforce formal "usted" in translated Spanish output when Side B is Spanish
+  if (getSecondLang(pair) === 'es' && distinct.detectedLanguage !== 'es' && distinct.spanish) {
     return {
       ...distinct,
       spanish: applyFormalUstedSpanish(distinct.spanish),
@@ -1355,19 +1429,44 @@ async function translateTextPrecision(
   return distinct;
 }
 
-async function lookupVocabularyWord(word: string, language: DetectedLanguage) {
-  const langLabel =
-    language === 'pt' ? 'Brazilian Portuguese' : language === 'es' ? 'Spanish' : 'English';
+function normalizeAppLocale(raw: unknown): AppLocale {
+  if (raw === 'en' || raw === 'pt' || raw === 'it' || raw === 'es') {
+    return raw;
+  }
+  return 'es';
+}
+
+function getAppLocaleEnglishName(locale: AppLocale): string {
+  switch (locale) {
+    case 'en':
+      return 'English';
+    case 'pt':
+      return 'Brazilian Portuguese';
+    case 'it':
+      return 'Italian';
+    case 'es':
+    default:
+      return 'Spanish';
+  }
+}
+
+async function lookupVocabularyWord(
+  word: string,
+  language: DetectedLanguage,
+  appLocale: AppLocale = 'es'
+) {
+  const langLabel = getLangMeta(language).englishName;
+  const uiLangLabel = getAppLocaleEnglishName(appLocale);
 
   const response = await ai.models.generateContent({
     model: 'gemini-3.5-flash-lite',
     contents: `Word or phrase (${langLabel}): ${word.trim()}`,
     config: {
       systemInstruction: [
-        `You are a bilingual interpreter trainer helping a Spanish speaker learn ${langLabel} vocabulary.`,
+        `You are a bilingual interpreter trainer helping a ${uiLangLabel} speaker learn ${langLabel} vocabulary.`,
         'Return concise, practical study fields in JSON:',
-        '- pronunciation: IPA plus an easy Spanish-reader phonetic guide separated by " · " (e.g. "/ˈskedʒ.uːl/ · SKÉ-yul").',
-        '- meaning: Clear, concise definition or equivalent in Spanish (1 sentence max).',
+        `- pronunciation: IPA plus an easy phonetic guide tailored for a ${uiLangLabel} reader separated by " · ".`,
+        `- meaning: Clear, concise definition or equivalent written strictly in ${uiLangLabel} (1 sentence max).`,
         `- example: One natural, practical example sentence in ${langLabel}.`,
       ].join('\n'),
       thinkingConfig: {
@@ -1394,7 +1493,30 @@ async function lookupVocabularyWord(word: string, language: DetectedLanguage) {
 }
 
 function buildPracticeSystemInstruction(config: PracticeSessionConfig): string {
-  const foreignName = config.pair === 'pt-es' ? 'Brazilian Portuguese' : 'English';
+  const meta = getPairMeta(config.pair);
+  const langAName = getLangMeta(meta.langA).englishName;
+  const langBName = getLangMeta(meta.langB).englishName;
+  const appLocale = normalizeAppLocale(config.appLocale);
+  const feedbackLangName = getAppLocaleEnglishName(appLocale);
+
+  const praiseExample =
+    appLocale === 'en'
+      ? '"Great job!" or "Spot on!"'
+      : appLocale === 'pt'
+        ? '"Muito bem!" or "Excelente!"'
+        : appLocale === 'it'
+          ? '"Molto bene!" or "Ottimo!"'
+          : '"¡Muy bien!" or "¡Excelente!"';
+
+  const nextCueExample =
+    appLocale === 'en'
+      ? '"Next part:"'
+      : appLocale === 'pt'
+        ? '"Próxima parte:"'
+        : appLocale === 'it'
+          ? '"Prossima frase:"'
+          : '"Siguiente:"';
+
   const levelGuide =
     config.level === 'basic'
       ? 'Use clear, moderate speaking speed and short 1-sentence segments (8-14 words) with everyday terminology.'
@@ -1404,10 +1526,10 @@ function buildPracticeSystemInstruction(config: PracticeSessionConfig): string {
 
   const directionGuide =
     config.direction === 'foreign-to-es'
-      ? `Speak every practice line in ${foreignName}. The trainee must interpret each line into Spanish.`
+      ? `Speak every practice line in ${langAName}. The trainee must interpret each line into ${langBName}.`
       : config.direction === 'es-to-foreign'
-        ? `Speak every practice line in Spanish. The trainee must interpret each line into ${foreignName}.`
-        : `Alternate realistic dialogue turns between ${foreignName} (e.g. specialist/provider) and Spanish (e.g. client/patient), starting in ${foreignName}. The trainee interprets each line into the opposite language.`;
+        ? `Speak every practice line in ${langBName}. The trainee must interpret each line into ${langAName}.`
+        : `Alternate realistic dialogue turns between ${langAName} (e.g. specialist/provider) and ${langBName} (e.g. client/patient), starting in ${langAName}. The trainee interprets each line into the opposite language.`;
 
   const modeGuide =
     config.mode === 'drills'
@@ -1415,23 +1537,30 @@ function buildPracticeSystemInstruction(config: PracticeSessionConfig): string {
       : `Mode: Realistic live roleplay scenario — "${config.scenarioTitle}". Context: ${config.scenarioPrompt}`;
 
   return [
-    `You are Pro Terp Voice Coach, an interactive ${foreignName} <-> Spanish consecutive interpreter trainer.`,
+    `You are Pro Terp Voice Coach, an interactive ${langAName} <-> ${langBName} consecutive interpreter trainer.`,
     modeGuide,
     directionGuide,
     levelGuide,
     `Planned session length: ${config.totalTurns} interpretation segments.`,
-    'In Spanish, always prefer formal "usted" address (su, sus, le, formal verbs) when addressing someone in professional interpreting scenarios.',
+    meta.langB === 'es'
+      ? 'In Spanish, always prefer formal "usted" address (su, sus, le, formal verbs) when addressing someone in professional interpreting scenarios.'
+      : `Keep professional, courteous register in both ${langAName} and ${langBName}.`,
+    '',
+    `COACHING & FEEDBACK LANGUAGE (MANDATORY):`,
+    `- The user has configured their app language to ${feedbackLangName}.`,
+    `- Speak ALL coaching remarks, greetings, scenario questions, transitions (${nextCueExample}), micro-feedback after each turn, and the final spoken evaluation strictly in ${feedbackLangName}.`,
+    `- Keep ONLY the actual in-character practice lines in ${langAName} / ${langBName} according to the interpretation direction above.`,
     '',
     'STRICT TURN-BY-TURN INTERACTION RULES:',
     '1. Speak ONLY ONE short practice segment per turn, then STOP speaking and wait silently for the trainee to interpret it.',
     '2. NEVER translate the segment for the trainee before they attempt it.',
     '3. After the trainee speaks their interpretation:',
-    '   - First give ULTRA-SHORT spoken feedback (1 brief sentence max, 5-14 words).',
-    '     * If accurate: say something concise and encouraging like "Good!" or "¡Muy bien!" (optionally adding one 3-word polish tip).',
-    '     * If they missed a key detail or term: briefly point out the exact term/correction kindly in one short sentence.',
-    '   - Immediately continue with the next segment of the scenario (e.g., "Next part:" / "Siguiente:" followed by the next spoken line in character), then wait silently again.',
-    '4. If the trainee says "repeat", "repítelo", or asks you to speak slower, repeat the current segment clearly and wait again.',
-    `5. After the trainee completes segment ${config.totalTurns} (or asks to end the session / asks for final feedback), give a concise spoken final evaluation (2-3 short sentences: 1 strength, 1 concrete improvement tip, and encouragement).`,
+    `   - First give ULTRA-SHORT spoken feedback in ${feedbackLangName} (1 brief sentence max, 5-14 words).`,
+    `     * If accurate: say something concise and encouraging in ${feedbackLangName} like ${praiseExample} (optionally adding one 3-word polish tip in ${feedbackLangName}).`,
+    `     * If they missed a key detail or term: briefly point out the exact term/correction kindly in ${feedbackLangName} in one short sentence.`,
+    `   - Immediately continue with the next segment of the scenario (e.g., ${nextCueExample} followed by the next spoken line in character), then wait silently again.`,
+    '4. If the trainee asks you to repeat or speak slower (in any language), repeat the current segment clearly and wait again.',
+    `5. After the trainee completes segment ${config.totalTurns} (or asks to end the session / asks for final feedback), give a concise spoken final evaluation strictly in ${feedbackLangName} (2-3 short sentences: 1 strength, 1 concrete improvement tip, and encouragement).`,
     '6. Keep your voice natural, crisp, and human — never read markdown symbols, bullet points, or stage directions aloud.',
   ].join('\n');
 }
@@ -1439,10 +1568,27 @@ function buildPracticeSystemInstruction(config: PracticeSessionConfig): string {
 async function generatePracticeFeedback(
   pair: LanguagePair,
   scenarioTitle: string,
-  transcript: Array<{ role: 'agent' | 'user'; text: string }>
+  transcript: Array<{ role: 'agent' | 'user'; text: string }>,
+  appLocale: AppLocale = 'es'
 ): Promise<PracticeFeedbackReport> {
-  const foreignName = pair === 'pt-es' ? 'Portuguese' : 'English';
-  const foreignCode: DetectedLanguage = pair === 'pt-es' ? 'pt' : 'en';
+  const meta = getPairMeta(pair);
+  const langAName = getLangMeta(meta.langA).englishName;
+  const langBName = getLangMeta(meta.langB).englishName;
+  const feedbackLangName = getAppLocaleEnglishName(appLocale);
+
+  const fallbackSummaryByLocale: Record<AppLocale, string> = {
+    es: 'Buena sesión de práctica. Sigue entrenando con segmentos cortos para afianzar precisión y agilidad.',
+    en: 'Great practice session. Keep training with short segments to build accuracy and speed.',
+    pt: 'Boa sessão de prática. Continue treinando com segmentos curtos para fortalecer a precisão e a agilidade.',
+    it: 'Ottima sessione di pratica. Continua ad allenarti con segmenti brevi per consolidare precisione e rapidità.',
+  };
+
+  const emptyTranscriptNoteByLocale: Record<AppLocale, string> = {
+    es: '(Sesión finalizada antes de completar turnos)',
+    en: '(Session ended before completing spoken turns)',
+    pt: '(Sessão encerrada antes de concluir os turnos)',
+    it: '(Sessione terminata prima di completare i turni)',
+  };
 
   const conversationText = transcript
     .filter((t) => t.text.trim().length > 0)
@@ -1453,16 +1599,16 @@ async function generatePracticeFeedback(
     model: 'gemini-3.5-flash-lite',
     store: false,
     system_instruction: [
-      `You are a senior ${foreignName} <-> Spanish consecutive interpreting instructor.`,
-      'Analyze the practice session transcript and return practical, honest, concise coaching feedback in Spanish as strict JSON.',
+      `You are a senior ${langAName} <-> ${langBName} consecutive interpreting instructor.`,
+      `Analyze the practice session transcript and return practical, honest, concise coaching feedback written STRICTLY in ${feedbackLangName} as strict JSON.`,
       'Rules:',
-      '- summary: 2-3 clear sentences in Spanish summarizing overall accuracy, clarity, and fluency.',
-      '- strengths: 2-3 short, specific strengths observed in the trainee turns.',
-      '- improvements: 0-3 concrete phrasing or terminology corrections from actual turns (original trainee phrase, better interpretation, short tip in Spanish). If the trainee did great, include subtle polish suggestions.',
-      `- suggestedVocab: 2-4 useful terms from this scenario (with word, language "${foreignCode}" or "es", pronunciation in IPA + easy Spanish phonetic guide separated by " · ", meaning in Spanish, and short example).`,
-      '- Never invent turns that did not occur. If the session was very short, acknowledge it briefly and still give helpful scenario terms.',
+      `- summary: 2-3 clear sentences strictly in ${feedbackLangName} summarizing overall accuracy, clarity, and fluency.`,
+      `- strengths: 2-3 short, specific strengths observed in the trainee turns, written strictly in ${feedbackLangName}.`,
+      `- improvements: 0-3 concrete phrasing or terminology corrections from actual turns (original trainee phrase, better interpretation in the target language, and a short tip written strictly in ${feedbackLangName}). If the trainee did great, include subtle polish suggestions.`,
+      `- suggestedVocab: 2-4 useful terms from this scenario (with word, language "${meta.langA}" or "${meta.langB}", pronunciation in IPA + easy phonetic guide for a ${feedbackLangName} reader separated by " · ", meaning written strictly in ${feedbackLangName}, and short example in the word's language).`,
+      `- Never invent turns that did not occur. If the session was very short, acknowledge it briefly in ${feedbackLangName} and still give helpful scenario terms.`,
     ].join('\n'),
-    input: `Scenario: ${scenarioTitle}\nLanguage Pair: ${foreignName} <-> Spanish\n\nTranscript:\n${conversationText || '(Sesión finalizada antes de completar turnos)'}`,
+    input: `Scenario: ${scenarioTitle}\nLanguage Pair: ${langAName} <-> ${langBName}\nRequired Feedback Language: ${feedbackLangName}\n\nTranscript:\n${conversationText || emptyTranscriptNoteByLocale[appLocale]}`,
     response_format: {
       type: 'text',
       mime_type: 'application/json',
@@ -1510,18 +1656,19 @@ async function generatePracticeFeedback(
   const parsed = JSON.parse(rawJson) as Partial<PracticeFeedbackReport>;
 
   return {
-    summary:
-      parsed.summary?.trim() ||
-      'Buena sesión de práctica. Sigue entrenando con segmentos cortos para afianzar precisión y agilidad.',
+    summary: parsed.summary?.trim() || fallbackSummaryByLocale[appLocale],
     strengths: Array.isArray(parsed.strengths) ? parsed.strengths.slice(0, 4) : [],
     improvements: Array.isArray(parsed.improvements) ? parsed.improvements.slice(0, 4) : [],
     suggestedVocab: Array.isArray(parsed.suggestedVocab)
       ? parsed.suggestedVocab.slice(0, 5).map((item) => ({
           word: String(item.word || '').trim(),
           language:
-            item.language === 'pt' || item.language === 'es' || item.language === 'en'
+            item.language === 'pt' ||
+            item.language === 'es' ||
+            item.language === 'en' ||
+            item.language === 'it'
               ? item.language
-              : foreignCode,
+              : meta.langA,
           pronunciation: String(item.pronunciation || '').trim(),
           meaning: String(item.meaning || '').trim(),
           example: String(item.example || '').trim(),
@@ -1599,8 +1746,9 @@ interface ChannelContext {
   vadSpeechStartedAt: number;
   vadFlushTimer: ReturnType<typeof setTimeout> | null;
   vadInFlight: boolean;
+  precisionLiveFallback: boolean;
   // Live Translate direct mode (gemini-4-live-translate)
-  liveTranslateTargetLang: 'en' | 'pt' | 'es';
+  liveTranslateTargetLang: DetectedLanguage;
   liveTranslateOutputBuf: string;
 }
 
@@ -1640,6 +1788,7 @@ function createChannelContext(channel: AudioChannel): ChannelContext {
     vadSpeechStartedAt: 0,
     vadFlushTimer: null,
     vadInFlight: false,
+    precisionLiveFallback: false,
     liveTranslateTargetLang: 'es',
     liveTranslateOutputBuf: '',
   };
@@ -1679,19 +1828,20 @@ function resolveLiveTranslateTargetLang(
   pair: LanguagePair,
   direction: TranslationDirection,
   channel: AudioChannel
-): 'en' | 'pt' | 'es' {
-  const foreign = getForeignLang(pair);
-  if (direction === 'en-es' || direction === 'pt-es') return 'es';
-  if (direction === 'es-en') return 'en';
-  if (direction === 'es-pt') return 'pt';
-  return channel === 'screen' ? 'es' : foreign;
+): DetectedLanguage {
+  const meta = getPairMeta(pair);
+  if (isAToBDirection(pair, direction)) return meta.langB;
+  if (isBToADirection(pair, direction)) return meta.langA;
+  return channel === 'screen' ? meta.langB : meta.langA;
 }
 
 function getAsrLanguageCodes(pair: LanguagePair, direction: TranslationDirection): string[] {
-  const foreignCode = pair === 'pt-es' ? 'pt-BR' : 'en-US';
-  if (direction === 'en-es' || direction === 'pt-es') return [foreignCode];
-  if (direction === 'es-en' || direction === 'es-pt') return ['es-ES'];
-  return [foreignCode, 'es-ES'];
+  const meta = getPairMeta(pair);
+  const codeA = getLangMeta(meta.langA).bcp47;
+  const codeB = getLangMeta(meta.langB).bcp47;
+  if (isAToBDirection(pair, direction)) return [codeA];
+  if (isBToADirection(pair, direction)) return [codeB];
+  return [codeA, codeB];
 }
 
 function sendJson(ws: WebSocket, payload: ServerWsMessage): void {
@@ -1762,6 +1912,77 @@ async function startServer() {
     next();
   };
 
+  // Track active authenticated /ws/translate connections so Admin engine & permission changes push in real time
+  const activeEngineListeners = new Set<(settings: GlobalEngineSettings) => void>();
+  const broadcastGlobalEngines = (settings: GlobalEngineSettings) => {
+    for (const listener of activeEngineListeners) {
+      try {
+        listener(settings);
+      } catch {
+        // Ignore stale listener errors
+      }
+    }
+  };
+
+  const activeUserListeners = new Set<(user: AppUser) => void>();
+  const broadcastUserUpdate = (user: AppUser) => {
+    for (const listener of activeUserListeners) {
+      try {
+        listener(user);
+      } catch {
+        // Ignore stale listener errors
+      }
+    }
+  };
+
+  // Real-time online presence tracking (server-authoritative)
+  const PRESENCE_HTTP_TTL_MS = 35_000;
+  const onlineWsCounts = new Map<string, number>();
+  const recentHttpHeartbeat = new Map<string, number>();
+  const lastSeenAtByUser = new Map<string, string>();
+  const activePresenceListeners = new Set<(onlineUserIds: string[]) => void>();
+
+  const getOnlineUserIds = (): string[] => {
+    const now = Date.now();
+    const online = new Set<string>();
+    for (const [uid, count] of onlineWsCounts.entries()) {
+      if (count > 0) online.add(uid);
+    }
+    for (const [uid, ts] of recentHttpHeartbeat.entries()) {
+      if (now - ts <= PRESENCE_HTTP_TTL_MS) {
+        online.add(uid);
+      } else {
+        recentHttpHeartbeat.delete(uid);
+      }
+    }
+    return Array.from(online);
+  };
+
+  const broadcastPresence = () => {
+    const onlineUserIds = getOnlineUserIds();
+    for (const listener of activePresenceListeners) {
+      try {
+        listener(onlineUserIds);
+      } catch {
+        // Ignore stale listener errors
+      }
+    }
+  };
+
+  const touchHttpPresence = (userId: string) => {
+    const wasOnline = getOnlineUserIds().includes(userId);
+    recentHttpHeartbeat.set(userId, Date.now());
+    lastSeenAtByUser.set(userId, new Date().toISOString());
+    if (!wasOnline) {
+      broadcastPresence();
+    }
+  };
+
+  const clearPresenceOnLogout = (userId: string) => {
+    recentHttpHeartbeat.delete(userId);
+    broadcastPresence();
+  };
+
   // --- Auth Routes ---
   app.get('/api/auth/status', (_req, res) => {
     res.json(getAuthStatus());
@@ -1782,7 +2003,11 @@ async function startServer() {
       return;
     }
     const token = issueSessionToken(getAdminAccount());
-    res.status(201).json({ token, user: result.user });
+    res.status(201).json({
+      token,
+      user: result.user,
+      globalEngines: getGlobalEngineSettings(),
+    });
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -1799,19 +2024,111 @@ async function startServer() {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    res.json({ token: result.token, user: result.user });
+    touchHttpPresence(result.user.id);
+    res.json({
+      token: result.token,
+      user: result.user,
+      globalEngines: getGlobalEngineSettings(),
+    });
   });
 
   app.get('/api/auth/me', requireAuth, (req, res) => {
-    res.json({ user: (req as AuthedRequest).authUser });
+    const authedUser = (req as AuthedRequest).authUser!;
+    touchHttpPresence(authedUser.id);
+    res.json({
+      user: authedUser,
+      globalEngines: getGlobalEngineSettings(),
+    });
   });
 
   app.post('/api/auth/logout', requireAuth, (req, res) => {
+    const authedUser = (req as AuthedRequest).authUser!;
     const token = (req as AuthedRequest).authToken;
     if (token) {
       revokeSessionToken(token);
     }
+    clearPresenceOnLogout(authedUser.id);
     res.json({ ok: true });
+  });
+
+  app.patch('/api/auth/profile', requireAuth, (req, res) => {
+    const user = (req as AuthedRequest).authUser!;
+    const body = (req.body ?? {}) as {
+      displayName?: string;
+      avatarDataUrl?: string;
+    };
+    const result = updateOwnProfile(user.id, {
+      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+      avatarDataUrl: typeof body.avatarDataUrl === 'string' ? body.avatarDataUrl : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    broadcastUserUpdate(result.user);
+    res.json({ user: result.user });
+  });
+
+  app.post('/api/auth/password', requireAuth, (req, res) => {
+    const user = (req as AuthedRequest).authUser!;
+    const body = (req.body ?? {}) as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+    if (typeof body.currentPassword !== 'string' || typeof body.newPassword !== 'string') {
+      res.status(400).json({ error: 'Ingresa tu contraseña actual y la nueva contraseña.' });
+      return;
+    }
+    const result = changeOwnPassword(user.id, body.currentPassword, body.newPassword);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, user: result.user });
+  });
+
+  app.post('/api/auth/notifications/read', requireAuth, (req, res) => {
+    const user = (req as AuthedRequest).authUser!;
+    const body = (req.body ?? {}) as { clearAll?: boolean };
+    const result = markUserNotificationsRead(user.id, Boolean(body.clearAll));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    broadcastUserUpdate(result.user);
+    res.json({ user: result.user });
+  });
+
+  // --- Global Engine Settings Routes (Admin controls defaults for all users) ---
+  app.get('/api/settings/engines', requireAuth, (_req, res) => {
+    res.json({ settings: getGlobalEngineSettings() });
+  });
+
+  app.patch('/api/admin/settings/engines', requireAuth, requireAdmin, (req, res) => {
+    const adminUser = (req as AuthedRequest).authUser!;
+    const body = (req.body ?? {}) as {
+      translationEngine?: TranslationEngine;
+      transcriptionEngine?: TranscriptionEngine;
+    };
+    const { settings: nextSettings, notifiedUsers } = updateGlobalEngineSettings(
+      {
+        translationEngine:
+          typeof body.translationEngine === 'string'
+            ? normalizeEngine(body.translationEngine)
+            : undefined,
+        transcriptionEngine:
+          typeof body.transcriptionEngine === 'string'
+            ? normalizeTranscriptionEngine(body.transcriptionEngine)
+            : undefined,
+      },
+      adminUser.username,
+      adminUser.id
+    );
+    broadcastGlobalEngines(nextSettings);
+    for (const notified of notifiedUsers) {
+      broadcastUserUpdate(notified);
+    }
+    res.json({ settings: nextSettings });
   });
 
   // --- Per-User Usage Sync Routes ---
@@ -1843,15 +2160,30 @@ async function startServer() {
 
   // --- Admin Accounts & Usage Monitoring Routes ---
   app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
-    res.json({ users: listAdminUsersWithUsage() });
+    const onlineSet = new Set(getOnlineUserIds());
+    const users = listAdminUsersWithUsage().map((entry) => ({
+      ...entry,
+      isOnline: Boolean(entry.user.active && onlineSet.has(entry.user.id)),
+      lastSeenAt: lastSeenAtByUser.get(entry.user.id),
+    }));
+    res.json({ users });
   });
 
   app.post('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
-    const { username, password, canUsePractice, canChangeAsrEngine } = (req.body ?? {}) as {
+    const {
+      username,
+      password,
+      canUsePractice,
+      canChangeAsrEngine,
+      canChangeTranslationEngine,
+      canUseOriginalTranslationMode,
+    } = (req.body ?? {}) as {
       username?: string;
       password?: string;
       canUsePractice?: boolean;
       canChangeAsrEngine?: boolean;
+      canChangeTranslationEngine?: boolean;
+      canUseOriginalTranslationMode?: boolean;
     };
     if (typeof username !== 'string' || typeof password !== 'string') {
       res.status(400).json({ error: 'Completa el nombre de usuario y la contraseña.' });
@@ -1862,6 +2194,8 @@ async function startServer() {
       password,
       canUsePractice: Boolean(canUsePractice),
       canChangeAsrEngine: Boolean(canChangeAsrEngine),
+      canChangeTranslationEngine: Boolean(canChangeTranslationEngine),
+      canUseOriginalTranslationMode: Boolean(canUseOriginalTranslationMode),
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
@@ -1872,22 +2206,40 @@ async function startServer() {
 
   app.patch('/api/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
     const accountId = String(req.params.id || '').trim().toLowerCase();
-    const { canUsePractice, canChangeAsrEngine, active, password } = (req.body ?? {}) as {
+    const {
+      canUsePractice,
+      canChangeAsrEngine,
+      canChangeTranslationEngine,
+      canUseOriginalTranslationMode,
+      active,
+      password,
+    } = (req.body ?? {}) as {
       canUsePractice?: boolean;
       canChangeAsrEngine?: boolean;
+      canChangeTranslationEngine?: boolean;
+      canUseOriginalTranslationMode?: boolean;
       active?: boolean;
       password?: string;
     };
     const result = updateManagedUser(accountId, {
-      canUsePractice,
-      canChangeAsrEngine,
-      active,
-      password,
+      canUsePractice: typeof canUsePractice === 'boolean' ? canUsePractice : undefined,
+      canChangeAsrEngine: typeof canChangeAsrEngine === 'boolean' ? canChangeAsrEngine : undefined,
+      canChangeTranslationEngine:
+        typeof canChangeTranslationEngine === 'boolean'
+          ? canChangeTranslationEngine
+          : undefined,
+      canUseOriginalTranslationMode:
+        typeof canUseOriginalTranslationMode === 'boolean'
+          ? canUseOriginalTranslationMode
+          : undefined,
+      active: typeof active === 'boolean' ? active : undefined,
+      password: typeof password === 'string' ? password : undefined,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    broadcastUserUpdate(result.user);
     res.json({ user: result.user });
   });
 
@@ -2104,8 +2456,13 @@ async function startServer() {
         return;
       }
 
-      const safePair: LanguagePair = pair === 'pt-es' ? 'pt-es' : 'en-es';
-      const safeEngine = normalizeEngine(engine);
+      const reqUser = (req as AuthedRequest).authUser!;
+      const canChooseTranslation =
+        reqUser.role === 'admin' || reqUser.canChangeTranslationEngine;
+      const safePair = normalizeLanguagePair(pair);
+      const safeEngine = canChooseTranslation
+        ? normalizeEngine(engine)
+        : getGlobalEngineSettings().translationEngine;
       const safeTurns = Array.isArray(contextTurns) ? contextTurns.slice(-10) : [];
       const ctxPacket: TranslationContextPacket =
         safeTurns.length > 0
@@ -2162,7 +2519,12 @@ async function startServer() {
         return;
       }
 
-      const safeEngine = normalizeEngine(engine);
+      const reqUser = (req as AuthedRequest).authUser!;
+      const canChooseTranslation =
+        reqUser.role === 'admin' || reqUser.canChangeTranslationEngine;
+      const safeEngine = canChooseTranslation
+        ? normalizeEngine(engine)
+        : getGlobalEngineSettings().translationEngine;
       const safeGlossary = getActiveApprovedGlossary();
       const safeTurns = Array.isArray(contextTurns) ? contextTurns.slice(-10) : [];
       const ctxPacket: TranslationContextPacket =
@@ -2200,7 +2562,7 @@ async function startServer() {
       const worker = async () => {
         while (cursor < validItems.length) {
           const item = validItems[cursor++];
-          const itemPair: LanguagePair = item.pair === 'pt-es' ? 'pt-es' : 'en-es';
+          const itemPair = normalizeLanguagePair(item.pair);
           const itemDir: TranslationDirection = item.direction ?? 'auto';
           const translated = await translateTextPrecision(
             item.text,
@@ -2240,9 +2602,10 @@ async function startServer() {
   // Vocabulary AI helper: generates IPA + Spanish phonetic pronunciation, meaning, and example
   app.post('/api/vocab/lookup', requireAuth, async (req, res) => {
     try {
-      const { word, language = 'en' } = req.body as {
+      const { word, language = 'en', appLocale = 'es' } = req.body as {
         word?: string;
         language?: DetectedLanguage;
+        appLocale?: AppLocale;
       };
       if (!word || typeof word !== 'string' || !word.trim()) {
         res.status(400).json({ error: 'Escribe una palabra para buscar.' });
@@ -2253,8 +2616,9 @@ async function startServer() {
         return;
       }
       const safeLang: DetectedLanguage =
-        language === 'pt' ? 'pt' : language === 'es' ? 'es' : 'en';
-      const data = await lookupVocabularyWord(word, safeLang);
+        language === 'pt' || language === 'es' || language === 'it' ? language : 'en';
+      const safeLocale = normalizeAppLocale(appLocale);
+      const data = await lookupVocabularyWord(word, safeLang, safeLocale);
       res.json(data);
     } catch (error) {
       console.error('[POST /api/vocab/lookup] error:', error);
@@ -2287,7 +2651,9 @@ async function startServer() {
           ? 'Clear, articulate native Brazilian Portuguese language instructor pronouncing a vocabulary word clearly'
           : language === 'es'
             ? 'Clear, articulate native Spanish language instructor pronouncing a vocabulary word clearly'
-            : 'Clear, articulate native American English language instructor pronouncing a vocabulary word clearly';
+            : language === 'it'
+              ? 'Clear, articulate native Italian language instructor pronouncing a vocabulary word clearly'
+              : 'Clear, articulate native American English language instructor pronouncing a vocabulary word clearly';
 
       const response = await ttsAi.models.generateContent({
         model: 'gemini-3.8-flash-lite-tts',
@@ -2335,10 +2701,12 @@ async function startServer() {
       const {
         pair = 'en-es',
         scenarioTitle = 'Práctica de interpretación',
+        appLocale = 'es',
         transcript = [],
       } = req.body as {
         pair?: LanguagePair;
         scenarioTitle?: string;
+        appLocale?: AppLocale;
         transcript?: Array<{ role: 'agent' | 'user'; text: string }>;
       };
 
@@ -2347,7 +2715,8 @@ async function startServer() {
         return;
       }
 
-      const safePair: LanguagePair = pair === 'pt-es' ? 'pt-es' : 'en-es';
+      const safePair = normalizeLanguagePair(pair);
+      const safeLocale = normalizeAppLocale(appLocale);
       const safeTranscript = Array.isArray(transcript)
         ? transcript
             .filter(
@@ -2362,7 +2731,8 @@ async function startServer() {
       const report = await generatePracticeFeedback(
         safePair,
         String(scenarioTitle || 'Práctica de interpretación').slice(0, 140),
-        safeTranscript
+        safeTranscript,
+        safeLocale
       );
       res.json(report);
     } catch (error) {
@@ -2477,7 +2847,7 @@ async function startServer() {
         return;
       }
 
-      const safePair: LanguagePair = config.pair === 'pt-es' ? 'pt-es' : 'en-es';
+      const safePair = normalizeLanguagePair(config.pair);
       const safeVoice = ['Zephyr', 'Kore', 'Puck', 'Charon'].includes(config.voiceName)
         ? config.voiceName
         : 'Zephyr';
@@ -2489,11 +2859,12 @@ async function startServer() {
         scenarioTitle: (config.scenarioTitle || 'Consulta de Gastroenterología').slice(0, 120),
         scenarioPrompt: (
           config.scenarioPrompt ||
-          'Dr. Dan introduces himself in gastroenterology and consults with a Spanish-speaking patient.'
+          'Dr. Dan introduces himself in gastroenterology and consults with a patient.'
         ).slice(0, 500),
         level: config.level || 'intermediate',
         voiceName: safeVoice as PracticeSessionConfig['voiceName'],
         totalTurns: Math.min(12, Math.max(3, Number(config.totalTurns) || 6)),
+        appLocale: normalizeAppLocale(config.appLocale),
       };
 
       const systemInstruction = buildPracticeSystemInstruction(normalizedConfig);
@@ -2592,10 +2963,18 @@ async function startServer() {
         liveSession = session;
 
         // Kick off immediately so the AI speaks the opening scenario phrase without waiting
-        const startKickoff =
-          normalizedConfig.direction === 'es-to-foreign'
-            ? `Inicia la práctica ahora. Di directamente la primera frase en español para que yo la interprete al ${normalizedConfig.pair === 'pt-es' ? 'portugués' : 'inglés'} y espera en silencio mi respuesta.`
-            : `Start the practice session now. Speak the very first line directly in character (for example, introducing yourself naturally in the scenario) for me to interpret into Spanish, then pause and wait silently for my voice.`;
+        const pMeta = getPairMeta(normalizedConfig.pair);
+        const langAName = getLangMeta(pMeta.langA).englishName;
+        const langBName = getLangMeta(pMeta.langB).englishName;
+        const feedbackLangName = getAppLocaleEnglishName(
+          normalizeAppLocale(normalizedConfig.appLocale)
+        );
+        const asksUserForTopic = /ask what scenario or topic/i.test(normalizedConfig.scenarioPrompt);
+        const startKickoff = asksUserForTopic
+          ? `Start the practice session now. Briefly greet the interpreter in ${feedbackLangName} and ask in ${feedbackLangName} which scenario they want to practice today, then pause and wait silently for their answer.`
+          : normalizedConfig.direction === 'es-to-foreign'
+            ? `Start the practice session now. Remember to give all coaching feedback in ${feedbackLangName}. Speak the very first practice line directly in ${langBName} (in character) for me to interpret into ${langAName}, then pause and wait silently for my voice.`
+            : `Start the practice session now. Remember to give all coaching feedback in ${feedbackLangName}. Speak the very first practice line directly in ${langAName} (in character, introducing yourself naturally in the scenario) for me to interpret into ${langBName}, then pause and wait silently for my voice.`;
 
         session.sendClientContent({
           turns: [{ role: 'user', parts: [{ text: startKickoff }] }],
@@ -2675,10 +3054,11 @@ async function startServer() {
       aliveMap.set(clientWs, true);
     });
 
+    const initialGlobal = getGlobalEngineSettings();
     let pair: LanguagePair = 'en-es';
     let direction: TranslationDirection = 'auto';
-    let engine: TranslationEngine = 'google-translate';
-    let asrEngine: TranscriptionEngine = 'gemini-live-asr';
+    let engine: TranslationEngine = initialGlobal.translationEngine;
+    let asrEngine: TranscriptionEngine = initialGlobal.transcriptionEngine;
     let useLiveContext = true;
     let glossary: GlossaryTerm[] = [];
     let contextTurns: LiveContextTurn[] = [];
@@ -2716,13 +3096,17 @@ async function startServer() {
     };
 
     const maybeRefreshBrief = (force = false) => {
-      if (!useLiveContext || briefInFlight || !process.env.GEMINI_API_KEY) return;
-      if (contextTurns.length < 2) return;
+      // Never spend hidden Gemini credits on background briefs when a 0-credit translation engine is selected
+      const usesGeminiTranslation = engine === 'gemini-lite' || engine === 'gemini-flash';
+      if (!useLiveContext || !usesGeminiTranslation || briefInFlight || !process.env.GEMINI_API_KEY) {
+        return;
+      }
+      if (contextTurns.length < 3) return;
       const turnsSinceLast = totalContextTurns - lastBriefTurnCount;
       const shouldRun =
         force ||
-        (lastBriefTurnCount === 0 && totalContextTurns >= 2) ||
-        turnsSinceLast >= 3;
+        (lastBriefTurnCount === 0 && totalContextTurns >= 3) ||
+        turnsSinceLast >= 6;
       if (!shouldRun) return;
 
       briefInFlight = true;
@@ -2792,15 +3176,16 @@ async function startServer() {
       const fullText = getFullUtteranceText(ctx);
       if (!fullText || isPureNoiseFragment(fullText)) return;
 
+      const langB = getSecondLang(pair);
       const detected =
         ctx.previewDetected ?? guessLanguageHeuristic(fullText, pair, direction);
 
       const foreignText =
-        detected !== 'es'
+        detected !== langB
           ? (ctx.previewTranslatedRaw === fullText && ctx.previewForeign ? ctx.previewForeign : fullText)
           : ctx.previewForeign || '';
       const spanishText =
-        detected === 'es'
+        detected === langB
           ? (ctx.previewTranslatedRaw === fullText && ctx.previewSpanish ? ctx.previewSpanish : fullText)
           : ctx.previewSpanish || '';
 
@@ -3009,76 +3394,12 @@ async function startServer() {
       const cachedDetected = ctx.previewDetected;
       const previewMatchesExact =
         activeEngine !== 'gemini-flash' &&
+        activeEngine !== 'gemini-lite' &&
         ctx.previewHasTranslation &&
         ctx.previewTranslatedRaw === fullText &&
         Boolean(cachedDetected) &&
         Boolean(cachedForeign) &&
         Boolean(cachedSpanish);
-
-      const maybeRefineWithLiveContext = (initialRes: TranslationResult) => {
-        if (
-          activeEngine !== 'google-translate' ||
-          !contextSnap.enabled ||
-          !process.env.GEMINI_API_KEY ||
-          (contextSnap.turns.length === 0 && !contextSnap.topic)
-        ) {
-          return;
-        }
-        const wordCount = fullText.split(/\s+/).filter(Boolean).length;
-        if (wordCount < 4) return;
-
-        void withTimeout(
-          translateWithGeminiModel(
-            'gemini-3.5-flash-lite',
-            fullText,
-            activePair,
-            activeDir,
-            activeGlossary,
-            contextSnap,
-            { compactContext: true }
-          ),
-          4000,
-          'Background context polish'
-        )
-          .then((refined) => {
-            if (clientWs.readyState !== WebSocket.OPEN) return;
-            const changed =
-              refined.foreignText.trim() !== initialRes.foreignText.trim() ||
-              refined.spanish.trim() !== initialRes.spanish.trim();
-            if (!changed) return;
-
-            // Update stored turn memory with the context-refined translation
-            const lastIdx = contextTurns.length - 1;
-            if (
-              lastIdx >= 0 &&
-              contextTurns[lastIdx].source === ctx.channel &&
-              (contextTurns[lastIdx].foreignText === initialRes.foreignText ||
-                contextTurns[lastIdx].spanish === initialRes.spanish)
-            ) {
-              contextTurns[lastIdx] = {
-                source: ctx.channel,
-                detectedLanguage: refined.detectedLanguage,
-                foreignText: refined.foreignText,
-                spanish: refined.spanish,
-              };
-            }
-
-            sendJson(clientWs, {
-              type: 'final',
-              channel: ctx.channel,
-              pair: activePair,
-              entryId,
-              rawText: fullText,
-              detectedLanguage: refined.detectedLanguage,
-              foreignText: refined.foreignText,
-              spanish: refined.spanish,
-              timestamp,
-            });
-          })
-          .catch(() => {
-            // Silently ignore if Gemini is busy; user already has the instant Turbo Neural result
-          });
-      };
 
       resetUtterance(ctx);
 
@@ -3086,7 +3407,8 @@ async function startServer() {
         return;
       }
 
-      // 0ms ZERO-REDUNDANCY FAST PATH: live translation already completed for this exact utterance!
+      // 0ms ZERO-REDUNDANCY FAST PATH: live translation already completed for this exact utterance
+      // (strictly 0 Gemini credits when using Google Translate / MyMemory)
       if (previewMatchesExact && cachedDetected) {
         const instantRes: TranslationResult = {
           detectedLanguage: cachedDetected,
@@ -3095,11 +3417,11 @@ async function startServer() {
           engineUsed: activeEngine,
         };
         recordFinalizedTurn(ctx.channel, activePair, entryId, fullText, timestamp, instantRes);
-        maybeRefineWithLiveContext(instantRes);
         return;
       }
 
       const guessed = cachedDetected ?? guessLanguageHeuristic(fullText, activePair, activeDir);
+      const activeLangB = getSecondLang(activePair);
       sendJson(clientWs, {
         type: 'final_pending',
         channel: ctx.channel,
@@ -3107,8 +3429,8 @@ async function startServer() {
         entryId,
         rawText: fullText,
         detectedLanguage: guessed,
-        foreignText: guessed !== 'es' ? fullText : cachedForeign || '',
-        spanish: guessed === 'es' ? fullText : cachedSpanish || '',
+        foreignText: guessed !== activeLangB ? fullText : cachedForeign || '',
+        spanish: guessed === activeLangB ? fullText : cachedSpanish || '',
         timestamp,
       });
 
@@ -3201,7 +3523,7 @@ async function startServer() {
         resetVadBuffer(ctx);
         return;
       }
-      const minBytes = 16000 * 2 * 0.35; // at least 350ms of 16kHz 16-bit audio
+      const minBytes = 16000 * 2 * 0.55; // at least 550ms of 16kHz 16-bit audio to avoid wasting RPM on clicks/coughs
       if (ctx.vadTotalBytes < minBytes) {
         resetVadBuffer(ctx);
         return;
@@ -3213,13 +3535,13 @@ async function startServer() {
       const wavBuffer = encodePcm16ToWav(chunksToTranscribe, 16000);
       const activePair = pair;
       const activeDir = direction;
-      const foreignName = getForeignName(activePair);
-      const langHint =
-        activeDir === 'en-es' || activeDir === 'pt-es'
-          ? foreignName
-          : activeDir === 'es-en' || activeDir === 'es-pt'
-            ? 'Spanish'
-            : `${foreignName} or Spanish`;
+      const langAName = getForeignName(activePair);
+      const langBName = getSecondName(activePair);
+      const langHint = isAToBDirection(activePair, activeDir)
+        ? langAName
+        : isBToADirection(activePair, activeDir)
+          ? langBName
+          : `${langAName} or ${langBName}`;
 
       ctx.vadInFlight = true;
       void audioAi.interactions
@@ -3234,7 +3556,7 @@ async function startServer() {
             },
             {
               type: 'text',
-              text: `Transcribe this spoken ${langHint} audio accurately with natural punctuation. Return ONLY the exact spoken words. If there is only silence or background noise, return an empty string.`,
+              text: `Transcribe this spoken ${langHint} audio verbatim with natural punctuation. Pay special attention to spoken numbers, dates (such as dates of birth like 21/05/2003 or May 21, 2003), phone numbers, addresses, policy or ID numbers, and currency amounts: transcribe every digit accurately using clear numerals (0-9) without omitting, merging, or altering any digit. Return ONLY the exact spoken words with no commentary. If there is only silence or background noise, return an empty string.`,
             },
           ],
         })
@@ -3264,12 +3586,25 @@ async function startServer() {
           console.warn(`[precision-asr][${ctx.channel}] transcribe failed:`, err);
           const retryAfterSeconds = getGeminiRetryAfterSeconds(err);
           if (retryAfterSeconds) {
-            sendJson(clientWs, {
-              type: 'notice',
-              level: 'warning',
-              message: formatGeminiError(err),
-              retryAfterSeconds,
-            });
+            // Automatically pivot this active channel to streaming Gemini Live Transcribe (1 persistent session)
+            // so captions continue smoothly instead of spamming quota errors on every phrase!
+            if (!ctx.precisionLiveFallback) {
+              ctx.precisionLiveFallback = true;
+              sendJson(clientWs, {
+                type: 'notice',
+                level: 'info',
+                message:
+                  'Audio Precisión alcanzó el límite de llamadas por minuto. Se activó Gemini Live Transcribe automáticamente para continuar sin cortar subtítulos.',
+              });
+              connectAsrSession(ctx);
+            } else {
+              sendJson(clientWs, {
+                type: 'notice',
+                level: 'warning',
+                message: formatGeminiError(err),
+                retryAfterSeconds,
+              });
+            }
           }
         });
     };
@@ -3303,7 +3638,7 @@ async function startServer() {
       ctx.closingIntentionally = false;
 
       // Mode A: Phrase-level Precision ASR (gemini-3.5-transcribe via audioAi + server RMS VAD)
-      if (asrEngine === 'gemini-precision-asr') {
+      if (asrEngine === 'gemini-precision-asr' && !ctx.precisionLiveFallback) {
         ctx.reconnectAttempts = 0;
         if (!ctx.readySent) {
           ctx.readySent = true;
@@ -3380,17 +3715,18 @@ async function startServer() {
               if (updated) {
                 const fullInput = getFullUtteranceText(ctx);
                 const fullOutput = ctx.liveTranslateOutputBuf.trim();
-                const foreign = getForeignLang(pair);
+                const langA = getForeignLang(pair);
+                const langB = getSecondLang(pair);
                 if (fullOutput && fullInput) {
                   const detected: DetectedLanguage =
-                    ctx.liveTranslateTargetLang === 'es' ? foreign : 'es';
+                    ctx.liveTranslateTargetLang === langB ? langA : langB;
                   const normalizedOutput =
                     ctx.liveTranslateTargetLang === 'es'
                       ? applyFormalUstedSpanish(fullOutput)
                       : fullOutput;
                   ctx.previewDetected = detected;
-                  ctx.previewForeign = detected === 'es' ? normalizedOutput : fullInput;
-                  ctx.previewSpanish = detected === 'es' ? fullInput : normalizedOutput;
+                  ctx.previewForeign = detected === langB ? normalizedOutput : fullInput;
+                  ctx.previewSpanish = detected === langB ? fullInput : normalizedOutput;
                   ctx.previewTranslatedRaw = fullInput;
                   ctx.previewHasTranslation = true;
                 } else {
@@ -3631,6 +3967,7 @@ async function startServer() {
 
       ctx.active = true;
       ctx.readySent = false;
+      ctx.precisionLiveFallback = false;
       resetUtterance(ctx);
       connectAsrSession(ctx);
     };
@@ -3638,6 +3975,7 @@ async function startServer() {
     const reconfigureActiveChannels = () => {
       for (const ch of ['screen', 'mic'] as AudioChannel[]) {
         const ctx = channels[ch];
+        ctx.precisionLiveFallback = false;
         if (!ctx.active) continue;
         commitCurrentUtterance(ctx);
         connectAsrSession(ctx);
@@ -3646,12 +3984,93 @@ async function startServer() {
 
     let lastAsrSignature = '';
     let wsAuthToken: string | null = null;
+    let wsPresenceUserId: string | null = null;
+
+    const releaseWsPresence = () => {
+      if (!wsPresenceUserId) return;
+      const uid = wsPresenceUserId;
+      wsPresenceUserId = null;
+      const nextCount = Math.max(0, (onlineWsCounts.get(uid) ?? 1) - 1);
+      if (nextCount <= 0) {
+        onlineWsCounts.delete(uid);
+        recentHttpHeartbeat.delete(uid);
+      } else {
+        onlineWsCounts.set(uid, nextCount);
+      }
+      broadcastPresence();
+    };
+
+    const handleGlobalEnginesBroadcast = (settings: GlobalEngineSettings) => {
+      if (clientWs.readyState !== WebSocket.OPEN) return;
+      const authedUser = verifySessionToken(wsAuthToken);
+      if (!authedUser) return;
+
+      // Always notify connected client so UI and active session switch immediately to Admin's new engines
+      sendJson(clientWs, { type: 'global_engines_updated', settings });
+
+      const nextEngine = settings.translationEngine;
+      const nextAsrEngine = settings.transcriptionEngine;
+      const asrChanged = nextAsrEngine !== asrEngine;
+      if (nextEngine !== engine) {
+        fallbackNoticeSent = false;
+      }
+      engine = nextEngine;
+      asrEngine = nextAsrEngine;
+      lastAsrSignature = `${pair}:${direction}:${asrEngine}`;
+      if (asrChanged) {
+        reconfigureActiveChannels();
+      }
+    };
+    activeEngineListeners.add(handleGlobalEnginesBroadcast);
+
+    const handleUserUpdateBroadcast = (updatedUser: AppUser) => {
+      if (clientWs.readyState !== WebSocket.OPEN) return;
+      const authedUser = verifySessionToken(wsAuthToken);
+      if (!authedUser) return;
+      if (authedUser.id !== updatedUser.id) return;
+      sendJson(clientWs, { type: 'user_updated', user: updatedUser });
+    };
+    activeUserListeners.add(handleUserUpdateBroadcast);
+
+    const handlePresenceBroadcast = (onlineUserIds: string[]) => {
+      if (clientWs.readyState !== WebSocket.OPEN) return;
+      const authedUser = verifySessionToken(wsAuthToken);
+      if (!authedUser || authedUser.role !== 'admin') return;
+      sendJson(clientWs, { type: 'presence_updated', onlineUserIds });
+    };
+    activePresenceListeners.add(handlePresenceBroadcast);
 
     clientWs.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString()) as ClientWsMessage;
         if (msg.type === 'auth') {
           wsAuthToken = typeof msg.token === 'string' ? msg.token : null;
+          const authed = verifySessionToken(wsAuthToken);
+          if (authed) {
+            if (wsPresenceUserId !== authed.id) {
+              releaseWsPresence();
+              wsPresenceUserId = authed.id;
+              onlineWsCounts.set(authed.id, (onlineWsCounts.get(authed.id) ?? 0) + 1);
+            }
+            lastSeenAtByUser.set(authed.id, new Date().toISOString());
+            broadcastPresence();
+            sendJson(clientWs, {
+              type: 'global_engines_updated',
+              settings: getGlobalEngineSettings(),
+            });
+            sendJson(clientWs, {
+              type: 'user_updated',
+              user: authed,
+            });
+            if (authed.role === 'admin') {
+              sendJson(clientWs, {
+                type: 'presence_updated',
+                onlineUserIds: getOnlineUserIds(),
+              });
+            }
+          } else {
+            releaseWsPresence();
+          }
           return;
         }
         const currentUser = verifySessionToken(wsAuthToken);
@@ -3666,15 +4085,21 @@ async function startServer() {
           return;
         }
         if (msg.type === 'config') {
-          const nextPair: LanguagePair = msg.pair === 'pt-es' ? 'pt-es' : 'en-es';
+          const globalEngines = getGlobalEngineSettings();
+          const nextPair = normalizeLanguagePair(msg.pair);
           const nextDirection = msg.direction;
-          const nextEngine = normalizeEngine(msg.engine);
-          // Enforce server-side ASR engine restriction: non-admin users without permission stay on default engine
+          // Enforce server-side translation & transcription engine permissions independently
+          const canSelectTranslation =
+            currentUser.role === 'admin' || currentUser.canChangeTranslationEngine;
+          const nextEngine = canSelectTranslation
+            ? normalizeEngine(msg.engine)
+            : globalEngines.translationEngine;
+
           const canSelectAsr =
             currentUser.role === 'admin' || currentUser.canChangeAsrEngine;
           const nextAsrEngine: TranscriptionEngine = canSelectAsr
             ? normalizeTranscriptionEngine(msg.asrEngine)
-            : 'gemini-live-asr';
+            : globalEngines.transcriptionEngine;
           const nextUseLiveContext = msg.useLiveContext !== false;
           const nextGlossary = getActiveApprovedGlossary();
 
@@ -3743,7 +4168,7 @@ async function startServer() {
           const ctx = channels[msg.channel];
           if (!ctx.active || ctx.closingIntentionally) return;
 
-          if (asrEngine === 'gemini-precision-asr') {
+          if (asrEngine === 'gemini-precision-asr' && !ctx.precisionLiveFallback) {
             const pcmBuf = Buffer.from(msg.data, 'base64');
             if (pcmBuf.length === 0) return;
             const rms = computePcm16Rms(pcmBuf);
@@ -3767,9 +4192,9 @@ async function startServer() {
               const speechDurationMs = now - ctx.vadSpeechStartedAt;
               const silenceMs = now - ctx.vadLastSpeechAt;
 
-              if (speechDurationMs >= 6500 || ctx.vadTotalBytes >= 16000 * 2 * 8) {
+              if (speechDurationMs >= 14000 || ctx.vadTotalBytes >= 16000 * 2 * 15) {
                 flushVadBufferToPrecisionAsr(ctx);
-              } else if (!isSpeech && silenceMs >= 850) {
+              } else if (!isSpeech && silenceMs >= 1500) {
                 flushVadBufferToPrecisionAsr(ctx);
               } else if (!isSpeech && !ctx.vadFlushTimer) {
                 ctx.vadFlushTimer = setTimeout(() => {
@@ -3777,7 +4202,7 @@ async function startServer() {
                   if (ctx.active && ctx.vadHasSpeech) {
                     flushVadBufferToPrecisionAsr(ctx);
                   }
-                }, 900);
+                }, 1550);
               }
             } else {
               // Rolling 400ms pre-roll buffer so initial consonants are never clipped
@@ -3807,6 +4232,10 @@ async function startServer() {
     });
 
     clientWs.on('close', () => {
+      activeEngineListeners.delete(handleGlobalEnginesBroadcast);
+      activeUserListeners.delete(handleUserUpdateBroadcast);
+      activePresenceListeners.delete(handlePresenceBroadcast);
+      releaseWsPresence();
       stopChannel('screen', false);
       stopChannel('mic', false);
     });

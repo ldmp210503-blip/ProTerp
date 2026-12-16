@@ -11,6 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import { authFetch } from '../lib/authClient';
+import { useI18n } from '../lib/i18n';
+import { getLangMeta, getPairMeta } from '../lib/languagePairs';
 import type {
   AppUser,
   DetectedLanguage,
@@ -72,6 +74,7 @@ export function GlossaryView({
   onDeleteTerm,
   onRefresh,
 }: GlossaryViewProps) {
+  const { t } = useI18n();
   const isAdmin = currentUser.role === 'admin';
 
   const [termInput, setTermInput] = useState('');
@@ -262,7 +265,7 @@ export function GlossaryView({
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--app-border)] pb-6">
           <div>
             <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Glosario compartido
+              {t('glossary.title')}
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
               Las palabras registradas se comparten para todos los usuarios.{' '}
@@ -634,11 +637,10 @@ export function GlossaryView({
         {/* Quick Glossary Live Verification */}
         <div className="mt-8 border-t border-[var(--app-border)] pt-6">
           <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            Probar reglas del glosario y trato de «usted»
+            {t('glossary.testTitle')}
           </h2>
           <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            Escribe una frase en inglés o español para comprobar cómo se aplican los términos
-            aprobados y la traducción formal con «usted».
+            Escribe una frase para comprobar cómo se aplican los términos aprobados del glosario.
           </p>
           <form onSubmit={(e) => void handleRunTest(e)} className="mt-3 flex flex-col gap-2.5 sm:flex-row">
             <input
@@ -654,7 +656,7 @@ export function GlossaryView({
               className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-[var(--app-surface-hover)] disabled:cursor-not-allowed disabled:opacity-50 dark:text-zinc-100"
             >
               {testLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-              <span>{testLoading ? 'Traduciendo…' : 'Probar frase'}</span>
+              <span>{testLoading ? t('transcript.translating') : t('glossary.testButton')}</span>
             </button>
           </form>
 
@@ -670,27 +672,37 @@ export function GlossaryView({
             />
           )}
 
-          {testResult && (
-            <div className="mt-4 grid grid-cols-1 divide-y divide-[var(--app-border)] rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] md:grid-cols-2 md:divide-x md:divide-y-0">
-              <div className="p-4">
-                <div className="text-xs text-zinc-400 dark:text-zinc-500">
-                  {pair === 'pt-es' ? 'Português' : 'English'}{' '}
-                  {testResult.detectedLanguage !== 'es' ? '· Original' : '· Traducción'}
+          {testResult && (() => {
+            const pairMeta = getPairMeta(pair);
+            const langAMeta = getLangMeta(pairMeta.langA);
+            const langBMeta = getLangMeta(pairMeta.langB);
+            return (
+              <div className="mt-4 grid grid-cols-1 divide-y divide-[var(--app-border)] rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] md:grid-cols-2 md:divide-x md:divide-y-0">
+                <div className="p-4">
+                  <div className="text-xs text-zinc-400 dark:text-zinc-500">
+                    {langAMeta.nativeName}{' '}
+                    {testResult.detectedLanguage === pairMeta.langA
+                      ? `· ${t('transcript.original')}`
+                      : `· ${t('transcript.translation')}`}
+                  </div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-zinc-900 dark:text-zinc-100">
+                    {testResult.foreignText}
+                  </p>
                 </div>
-                <p className="mt-1.5 text-sm leading-relaxed text-zinc-900 dark:text-zinc-100">
-                  {testResult.foreignText}
-                </p>
-              </div>
-              <div className="p-4">
-                <div className="text-xs text-zinc-400 dark:text-zinc-500">
-                  Español {testResult.detectedLanguage === 'es' ? '· Original' : '· Traducción'}
+                <div className="p-4">
+                  <div className="text-xs text-zinc-400 dark:text-zinc-500">
+                    {langBMeta.nativeName}{' '}
+                    {testResult.detectedLanguage === pairMeta.langB
+                      ? `· ${t('transcript.original')}`
+                      : `· ${t('transcript.translation')}`}
+                  </div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-zinc-900 dark:text-zinc-100">
+                    {testResult.spanish}
+                  </p>
                 </div>
-                <p className="mt-1.5 text-sm leading-relaxed text-zinc-900 dark:text-zinc-100">
-                  {testResult.spanish}
-                </p>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AccountModal } from './components/AccountModal';
 import { AdminView } from './components/AdminView';
 import { AudioControlBar } from './components/AudioControlBar';
 import { GlossaryView } from './components/GlossaryView';
@@ -12,6 +13,7 @@ import { TrainingView } from './components/TrainingView';
 import { useLiveTranslator } from './hooks/useLiveTranslator';
 import { useUsageReports } from './hooks/useUsageReports';
 import { authFetch, setAuthToken, setUnauthorizedHandler } from './lib/authClient';
+import { remapDirectionForPair } from './lib/languagePairs';
 import { isDarkTheme } from './lib/themes';
 import {
   loadColumnOrder,
@@ -19,6 +21,7 @@ import {
   loadFocusBlur,
   loadFontSize,
   loadLanguagePair,
+  loadLayoutMode,
   loadLiveContext,
   loadScenarios,
   loadTheme,
@@ -30,6 +33,7 @@ import {
   saveFocusBlur,
   saveFontSize,
   saveLanguagePair,
+  saveLayoutMode,
   saveLiveContext,
   saveScenarios,
   saveTheme,
@@ -41,8 +45,10 @@ import type {
   AppUser,
   ColumnOrder,
   DisplayMode,
+  GlobalEngineSettings,
   GlossaryTerm,
   LanguagePair,
+  LayoutMode,
   PracticeScenario,
   SourceFilter,
   ThemeMode,
@@ -59,11 +65,14 @@ export default function App() {
   const [pair, setPair] = useState<LanguagePair>(() => loadLanguagePair());
   const [columnOrder, setColumnOrder] = useState<ColumnOrder>(() => loadColumnOrder());
   const [displayMode, setDisplayMode] = useState<DisplayMode>(() => loadDisplayMode());
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => loadLayoutMode());
   const [fontSize, setFontSize] = useState<number>(() => loadFontSize());
   const [focusBlurEnabled, setFocusBlurEnabled] = useState<boolean>(() => loadFocusBlur());
   const [useLiveContext, setUseLiveContext] = useState<boolean>(() => loadLiveContext());
   const [engine, setEngine] = useState<TranslationEngine>(() => loadTranslationEngine());
   const [asrEngine, setAsrEngine] = useState<TranscriptionEngine>(() => loadTranscriptionEngine());
+  const [globalEngines, setGlobalEngines] = useState<GlobalEngineSettings | null>(null);
+  const lastGlobalEnginesTsRef = useRef<string>('');
   const [direction, setDirection] = useState<TranslationDirection>('auto');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
 
@@ -76,13 +85,57 @@ export default function App() {
   const [vocab, setVocab] = useState<VocabItem[]>(() => loadVocab());
   const [scenarios, setScenarios] = useState<PracticeScenario[]>(() => loadScenarios());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [onlineUserIds, setOnlineUserIds] = useState<string[] | null>(null);
 
   const isAdmin = currentUser?.role === 'admin';
   const canUsePractice = Boolean(isAdmin || currentUser?.canUsePractice);
   const canChangeAsrEngine = Boolean(isAdmin || currentUser?.canChangeAsrEngine);
+  const canChangeTranslationEngine = Boolean(isAdmin || currentUser?.canChangeTranslationEngine);
+  const canUseOriginalTranslationMode = Boolean(
+    isAdmin || currentUser?.canUseOriginalTranslationMode
+  );
+
+  const effectiveEngine: TranslationEngine = canChangeTranslationEngine
+    ? engine
+    : (globalEngines?.translationEngine ?? engine);
   const effectiveAsrEngine: TranscriptionEngine = canChangeAsrEngine
     ? asrEngine
-    : 'gemini-live-asr';
+    : (globalEngines?.transcriptionEngine ?? 'gemini-precision-asr');
+  const effectiveLayoutMode: LayoutMode = canUseOriginalTranslationMode
+    ? layoutMode
+    : 'dual-language';
+
+  const applyIncomingGlobalEngines = useCallback(
+    (incoming: GlobalEngineSettings, user: AppUser | null, forceSync = false) => {
+      setGlobalEngines(incoming);
+      const isNewBroadcast =
+        Boolean(incoming.updatedAt) && incoming.updatedAt !== lastGlobalEnginesTsRef.current;
+
+      if (forceSync || isNewBroadcast) {
+        lastGlobalEnginesTsRef.current = incoming.updatedAt;
+        if (!user || user.role === 'admin') {
+          if (forceSync) {
+            setEngine(incoming.translationEngine);
+            setAsrEngine(incoming.transcriptionEngine);
+          }
+        } else {
+          // Whenever Admin updates global engines (or on initial login), apply to all users immediately
+          setEngine(incoming.translationEngine);
+          setAsrEngine(incoming.transcriptionEngine);
+        }
+      } else if (user && user.role !== 'admin') {
+        // Keep locked users strictly synced to global defaults
+        if (!user.canChangeTranslationEngine) {
+          setEngine(incoming.translationEngine);
+        }
+        if (!user.canChangeAsrEngine) {
+          setAsrEngine(incoming.transcriptionEngine);
+        }
+      }
+    },
+    []
+  );
 
   // Keep active theme applied even on LoginView
   useEffect(() => {
@@ -107,6 +160,10 @@ export default function App() {
   useEffect(() => {
     saveDisplayMode(displayMode);
   }, [displayMode]);
+
+  useEffect(() => {
+    saveLayoutMode(layoutMode);
+  }, [layoutMode]);
 
   useEffect(() => {
     saveFontSize(fontSize);
@@ -169,16 +226,23 @@ export default function App() {
     try {
       const res = await authFetch('/api/auth/me');
       if (res.ok) {
-        const data = (await res.json()) as { user?: AppUser };
+        const data = (await res.json()) as {
+          user?: AppUser;
+          globalEngines?: GlobalEngineSettings;
+        };
+        const latestUser = data.user ?? currentUser;
         if (data.user) {
           setCurrentUser(data.user);
+        }
+        if (data.globalEngines) {
+          applyIncomingGlobalEngines(data.globalEngines, latestUser, false);
         }
       }
     } catch {
       // Ignore transient network errors
     }
     await fetchSharedGlossary();
-  }, [currentUser, fetchSharedGlossary]);
+  }, [applyIncomingGlobalEngines, currentUser, fetchSharedGlossary]);
 
   // Initial load + periodic background refresh for permissions & shared glossary approvals
   useEffect(() => {
@@ -210,24 +274,44 @@ export default function App() {
     }
   }, [activeView, canUsePractice, currentUser, isAdmin]);
 
-  const handleChangePair = useCallback((nextPair: LanguagePair) => {
-    setPair(nextPair);
-    setDirection((prev) => {
-      if (prev === 'auto') return 'auto';
-      if (nextPair === 'pt-es') {
-        return prev === 'en-es' ? 'pt-es' : prev === 'es-en' ? 'es-pt' : prev;
-      }
-      return prev === 'pt-es' ? 'en-es' : prev === 'es-pt' ? 'es-en' : prev;
-    });
+  const handleChangePair = useCallback(
+    (nextPair: LanguagePair) => {
+      setDirection((prev) => remapDirectionForPair(prev, pair, nextPair));
+      setPair(nextPair);
+    },
+    [pair]
+  );
+
+  const handleWsGlobalEnginesUpdated = useCallback(
+    (nextSettings: GlobalEngineSettings) => {
+      applyIncomingGlobalEngines(nextSettings, currentUser, false);
+    },
+    [applyIncomingGlobalEngines, currentUser]
+  );
+
+  const handleWsUserUpdated = useCallback((updatedUser: AppUser) => {
+    if (!updatedUser.active) {
+      setAuthToken(null);
+      setCurrentUser(null);
+      setSettingsOpen(false);
+      setAccountOpen(false);
+      setActiveView('translator');
+      return;
+    }
+    setCurrentUser((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
   }, []);
 
   const translator = useLiveTranslator({
+    authenticated: Boolean(currentUser),
     pair,
     direction,
-    engine,
+    engine: effectiveEngine,
     asrEngine: effectiveAsrEngine,
     useLiveContext,
     glossary: approvedEnabledGlossary,
+    onGlobalEnginesUpdated: handleWsGlobalEnginesUpdated,
+    onUserUpdated: handleWsUserUpdated,
+    onPresenceUpdated: setOnlineUserIds,
   });
 
   const isScreenListening = translator.channels.screen.status === 'listening';
@@ -255,6 +339,7 @@ export default function App() {
     setUnauthorizedHandler(() => {
       translator.stopAll();
       setSettingsOpen(false);
+      setAccountOpen(false);
       setCurrentUser(null);
       setActiveView('translator');
       setGlossary([]);
@@ -272,34 +357,73 @@ export default function App() {
     }
   }, [engine, translator.hasKrispKey]);
 
-  const handleAuthenticated = useCallback((token: string, user: AppUser) => {
-    setAuthToken(token);
-    setCurrentUser(user);
-    setActiveView('translator');
-    setGlossaryError(null);
-  }, []);
+  const handleAuthenticated = useCallback(
+    (token: string, user: AppUser, initialGlobalEngines?: GlobalEngineSettings) => {
+      setAuthToken(token);
+      setCurrentUser(user);
+      setActiveView('translator');
+      setGlossaryError(null);
+      if (initialGlobalEngines) {
+        applyIncomingGlobalEngines(initialGlobalEngines, user, true);
+      }
+    },
+    [applyIncomingGlobalEngines]
+  );
 
   const handleLogout = useCallback(() => {
     usageReports.flushNow();
     translator.stopAll();
     translator.clearTranscript();
     setSettingsOpen(false);
+    setAccountOpen(false);
     void authFetch('/api/auth/logout', { method: 'POST' }).catch(() => {
       // Best-effort logout revocation
     });
     setAuthToken(null);
     setCurrentUser(null);
+    setGlobalEngines(null);
+    setOnlineUserIds(null);
+    lastGlobalEnginesTsRef.current = '';
     setActiveView('translator');
     setGlossary([]);
     setPendingGlossaryCount(0);
   }, [translator, usageReports]);
 
+  const persistAdminGlobalEngines = useCallback(
+    async (updates: {
+      translationEngine?: TranslationEngine;
+      transcriptionEngine?: TranscriptionEngine;
+    }) => {
+      try {
+        const res = await authFetch('/api/admin/settings/engines', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updates),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { settings?: GlobalEngineSettings };
+          if (data.settings) {
+            lastGlobalEnginesTsRef.current = data.settings.updatedAt;
+            setGlobalEngines(data.settings);
+          }
+        }
+      } catch {
+        // Keep local admin state on transient error
+      }
+    },
+    []
+  );
+
   const handleChangeEngine = useCallback(
     (nextEngine: TranslationEngine) => {
+      if (!canChangeTranslationEngine) return;
       setEngine(nextEngine);
       translator.dismissNotice();
+      if (isAdmin) {
+        void persistAdminGlobalEngines({ translationEngine: nextEngine });
+      }
     },
-    [translator]
+    [canChangeTranslationEngine, isAdmin, persistAdminGlobalEngines, translator]
   );
 
   const handleChangeAsrEngine = useCallback(
@@ -307,8 +431,19 @@ export default function App() {
       if (!canChangeAsrEngine) return;
       setAsrEngine(nextAsrEngine);
       translator.dismissNotice();
+      if (isAdmin) {
+        void persistAdminGlobalEngines({ transcriptionEngine: nextAsrEngine });
+      }
     },
-    [canChangeAsrEngine, translator]
+    [canChangeAsrEngine, isAdmin, persistAdminGlobalEngines, translator]
+  );
+
+  const handleChangeLayoutMode = useCallback(
+    (nextMode: LayoutMode) => {
+      if (nextMode === 'original-translation' && !canUseOriginalTranslationMode) return;
+      setLayoutMode(nextMode);
+    },
+    [canUseOriginalTranslationMode]
   );
 
   const toggleTheme = useCallback(() => {
@@ -514,6 +649,10 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         currentUser={currentUser}
+        onOpenAccount={() => {
+          usageReports.flushNow();
+          setAccountOpen(true);
+        }}
         onLogout={handleLogout}
       />
 
@@ -525,6 +664,9 @@ export default function App() {
           hasEntries={hasAnyEntries}
           pair={pair}
           onChangePair={handleChangePair}
+          layoutMode={effectiveLayoutMode}
+          canUseOriginalTranslationMode={canUseOriginalTranslationMode}
+          onChangeLayoutMode={handleChangeLayoutMode}
           settingsOpen={settingsOpen}
           onOpenSettings={() => setSettingsOpen(true)}
           onToggleChannel={(ch) => void translator.toggleChannel(ch)}
@@ -545,7 +687,9 @@ export default function App() {
             entries={translator.entries}
             interimByChannel={translator.interimByChannel}
             pair={pair}
+            layoutMode={effectiveLayoutMode}
             columnOrder={columnOrder}
+            onSwapColumns={swapColumns}
             sourceFilter={sourceFilter}
             displayMode={displayMode}
             fontSize={fontSize}
@@ -565,7 +709,7 @@ export default function App() {
             onDismissActionError={() => setGlossaryError(null)}
             pair={pair}
             direction={direction}
-            engine={engine}
+            engine={effectiveEngine}
             onAddTerm={handleAddTerm}
             onUpdateTerm={handleUpdateTerm}
             onApproveTerm={handleApproveTerm}
@@ -585,6 +729,12 @@ export default function App() {
           <AdminView
             currentUser={currentUser}
             todayKey={usageReports.todayKey}
+            activeAsrEngine={effectiveAsrEngine}
+            activeTranslationEngine={effectiveEngine}
+            hasKrispKey={Boolean(translator.hasKrispKey)}
+            onlineUserIds={onlineUserIds}
+            onChangeAsrEngine={handleChangeAsrEngine}
+            onChangeTranslationEngine={handleChangeEngine}
           />
         ) : canUsePractice ? (
           <TrainingView
@@ -618,14 +768,19 @@ export default function App() {
       <SettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        isAdmin={Boolean(isAdmin)}
         pair={pair}
         onChangePair={handleChangePair}
         direction={direction}
         onChangeDirection={setDirection}
+        layoutMode={effectiveLayoutMode}
+        canUseOriginalTranslationMode={canUseOriginalTranslationMode}
+        onChangeLayoutMode={handleChangeLayoutMode}
         columnOrder={columnOrder}
         onSwapColumns={swapColumns}
-        engine={engine}
+        engine={effectiveEngine}
         onChangeEngine={handleChangeEngine}
+        canChangeTranslationEngine={canChangeTranslationEngine}
         asrEngine={effectiveAsrEngine}
         onChangeAsrEngine={handleChangeAsrEngine}
         canChangeAsrEngine={canChangeAsrEngine}
@@ -650,6 +805,14 @@ export default function App() {
         onToggleLiveContext={toggleLiveContext}
         theme={theme}
         onChangeTheme={setTheme}
+      />
+
+      <AccountModal
+        open={accountOpen}
+        onClose={() => setAccountOpen(false)}
+        currentUser={currentUser}
+        onUserUpdated={setCurrentUser}
+        reportsByDate={usageReports.reportsByDate}
       />
     </div>
   );

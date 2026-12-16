@@ -25,6 +25,8 @@ import type {
   VocabItem,
 } from '../types';
 import { authFetch } from '../lib/authClient';
+import { useI18n } from '../lib/i18n';
+import { LANGUAGE_PAIR_OPTIONS, getLangMeta, getPairMeta } from '../lib/languagePairs';
 import { PracticeCoach } from './PracticeCoach';
 import { RetryAlert } from './RetryAlert';
 
@@ -86,16 +88,8 @@ function extractYouTubeVideoId(rawUrl: string): string | null {
   return null;
 }
 
-function getLangDisplayName(lang: DetectedLanguage): string {
-  if (lang === 'pt') return 'Portugués';
-  if (lang === 'es') return 'Español';
-  return 'Inglés';
-}
-
 function getLangCodeLabel(lang: DetectedLanguage): string {
-  if (lang === 'pt') return 'PT';
-  if (lang === 'es') return 'ES';
-  return 'EN';
+  return getLangMeta(lang).short;
 }
 
 export function TrainingView({
@@ -115,12 +109,13 @@ export function TrainingView({
   liveEntries,
   interimByChannel,
 }: TrainingViewProps) {
+  const { locale, t, langName, pairLabel } = useI18n();
   const [subTab, setSubTab] = useState<TrainingSubTab>('coach');
 
   // Vocabulary form state
   const [wordInput, setWordInput] = useState('');
   const [langInput, setLangInput] = useState<DetectedLanguage>(
-    activePair === 'pt-es' ? 'pt' : 'en'
+    () => getPairMeta(activePair).langA
   );
   const [pronunciationInput, setPronunciationInput] = useState('');
   const [meaningInput, setMeaningInput] = useState('');
@@ -170,12 +165,20 @@ export function TrainingView({
   }, [vocab, vocabFilter, vocabSearch]);
 
   const recentPracticeRows = useMemo(() => {
+    const committedIds = new Set(liveEntries.map((entry) => entry.id));
     const live: TranscriptEntry[] = [];
     (['screen', 'mic'] as AudioChannel[]).forEach((ch) => {
       const item = interimByChannel[ch];
-      if (item && item.rawText.trim()) live.push(item);
+      if (item && item.rawText.trim() && !committedIds.has(item.id)) live.push(item);
     });
-    return [...live, ...[...liveEntries].reverse()].slice(0, 12);
+    const seenIds = new Set<string>();
+    return [...live, ...[...liveEntries].reverse()]
+      .filter((item) => {
+        if (seenIds.has(item.id)) return false;
+        seenIds.add(item.id);
+        return true;
+      })
+      .slice(0, 12);
   }, [liveEntries, interimByChannel]);
 
   const resetVocabForm = () => {
@@ -205,7 +208,7 @@ export function TrainingView({
       const res = await authFetch('/api/vocab/lookup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ word: cleaned, language: langInput }),
+        body: JSON.stringify({ word: cleaned, language: langInput, appLocale: locale }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -271,7 +274,7 @@ export function TrainingView({
     if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = language === 'pt' ? 'pt-BR' : language === 'es' ? 'es-ES' : 'en-US';
+    utter.lang = getLangMeta(language).bcp47;
     utter.rate = slowPlayback ? 0.72 : 0.96;
     utter.onend = () => setPlayingId(null);
     utter.onerror = () => setPlayingId(null);
@@ -343,7 +346,8 @@ export function TrainingView({
       return;
     }
     const cleanTitle =
-      scenarioTitleInput.trim() || `Escenario ${scenarios.length + 1} (${scenarioPairInput === 'pt-es' ? 'PT ↔ ES' : 'EN ↔ ES'})`;
+      scenarioTitleInput.trim() ||
+      `Escenario ${scenarios.length + 1} (${getPairMeta(scenarioPairInput).shortLabel})`;
 
     const created = onAddScenario({
       title: cleanTitle,
@@ -369,13 +373,13 @@ export function TrainingView({
     e.preventDefault();
     const cleaned = quickWord.trim();
     if (!cleaned || !activeScenario) return;
-    const targetLang: DetectedLanguage = activeScenario.pair === 'pt-es' ? 'pt' : 'en';
+    const targetLang: DetectedLanguage = getPairMeta(activeScenario.pair).langA;
     setQuickSaving(true);
     try {
       const res = await authFetch('/api/vocab/lookup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ word: cleaned, language: targetLang }),
+        body: JSON.stringify({ word: cleaned, language: targetLang, appLocale: locale }),
       });
       const data = await res.json();
       onAddVocab({
@@ -410,17 +414,16 @@ export function TrainingView({
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200 pb-5 dark:border-[#23272F]">
           <div>
             <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Practice Mode
+              {t('practice.title')}
             </h1>
             <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-              Practica interpretación en vivo con un agente de voz IA que te guía, te escucha y te
-              da feedback al final.
+              {t('practice.subtitle')}
             </p>
           </div>
 
           <div
             role="tablist"
-            aria-label="Secciones de entrenamiento"
+            aria-label={t('practice.title')}
             className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 dark:bg-[#13161B]"
           >
             <button
@@ -434,7 +437,7 @@ export function TrainingView({
                   : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-200'
               }`}
             >
-              Agente IA
+              {t('practice.tabCoach')}
             </button>
             <button
               type="button"
@@ -447,7 +450,7 @@ export function TrainingView({
                   : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-200'
               }`}
             >
-              Vocabulario ({vocab.length})
+              {t('practice.tabVocab', { count: vocab.length })}
             </button>
             <button
               type="button"
@@ -460,7 +463,7 @@ export function TrainingView({
                   : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-200'
               }`}
             >
-              Videos YouTube ({scenarios.length})
+              {t('practice.tabVideos', { count: scenarios.length })}
             </button>
           </div>
         </div>
@@ -534,9 +537,10 @@ export function TrainingView({
                     onChange={(e) => setLangInput(e.target.value as DetectedLanguage)}
                     className="w-full rounded-lg border border-zinc-200 bg-[#FAFAFA] px-3 py-2 text-sm text-zinc-900 focus-visible:border-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/20 dark:border-[#2A303C] dark:bg-[#0B0D10] dark:text-zinc-100"
                   >
-                    <option value="en">Inglés (EN)</option>
-                    <option value="pt">Portugués (PT)</option>
-                    <option value="es">Español (ES)</option>
+                    <option value="en">{langName('en')} (EN)</option>
+                    <option value="pt">{langName('pt')} (PT)</option>
+                    <option value="it">{langName('it')} (IT)</option>
+                    <option value="es">{langName('es')} (ES)</option>
                   </select>
                 </div>
 
@@ -646,10 +650,11 @@ export function TrainingView({
                 >
                   {(
                     [
-                      { id: 'all', label: 'Todos' },
-                      { id: 'en', label: 'Inglés' },
-                      { id: 'pt', label: 'Portugués' },
-                      { id: 'es', label: 'Español' },
+                      { id: 'all', label: t('practice.allCategories') },
+                      { id: 'en', label: langName('en') },
+                      { id: 'pt', label: langName('pt') },
+                      { id: 'it', label: langName('it') },
+                      { id: 'es', label: langName('es') },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -733,7 +738,7 @@ export function TrainingView({
                       : 'No hay palabras que coincidan con el filtro'}
                   </p>
                   <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                    Agrega palabras en inglés, portugués o español arriba y usa «Autocompletar» para
+                    Agrega palabras en inglés, portugués, italiano o español arriba y usa «Autocompletar» para
                     obtener pronunciación y significado al instante.
                   </p>
                 </div>
@@ -752,7 +757,7 @@ export function TrainingView({
                               {item.word}
                             </span>
                             <span className="font-mono text-xs text-zinc-400 dark:text-zinc-500">
-                              {getLangCodeLabel(item.language)} · {getLangDisplayName(item.language)}
+                              {getLangCodeLabel(item.language)} · {langName(item.language)}
                             </span>
                           </div>
 
@@ -839,10 +844,7 @@ export function TrainingView({
                         {activeScenario.title}
                       </h2>
                       <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                        {activeScenario.pair === 'pt-es'
-                          ? 'Portugués ↔ Español'
-                          : 'Inglés ↔ Español'}{' '}
-                        · Escucha el video y practica con tu micrófono o audio de pestaña
+                        {pairLabel(activeScenario.pair)}
                       </p>
                     </div>
                   </div>
@@ -1034,12 +1036,12 @@ export function TrainingView({
                       />
                     </div>
 
-                    <div className="md:col-span-2">
+                    <div className="md:col-span-3">
                       <label
                         htmlFor="scenario-pair"
                         className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
                       >
-                        Idiomas
+                        {t('practice.availableLanguages')}
                       </label>
                       <select
                         id="scenario-pair"
@@ -1047,8 +1049,11 @@ export function TrainingView({
                         onChange={(e) => setScenarioPairInput(e.target.value as LanguagePair)}
                         className="w-full rounded-lg border border-zinc-200 bg-[#FAFAFA] px-3 py-2 text-sm text-zinc-900 focus-visible:border-blue-600 focus-visible:outline-none dark:border-[#2A303C] dark:bg-[#0B0D10] dark:text-zinc-100"
                       >
-                        <option value="en-es">EN ↔ ES</option>
-                        <option value="pt-es">PT ↔ ES</option>
+                        {LANGUAGE_PAIR_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {pairLabel(opt.id)}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -1095,7 +1100,7 @@ export function TrainingView({
                                 {scenario.title}
                               </span>
                               <span className="font-mono text-xs text-zinc-400 dark:text-zinc-500">
-                                {scenario.pair === 'pt-es' ? 'PT ↔ ES' : 'EN ↔ ES'}
+                                {getPairMeta(scenario.pair).shortLabel}
                               </span>
                             </div>
                             <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
