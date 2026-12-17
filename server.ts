@@ -39,6 +39,7 @@ import {
   createManagedUser,
   deleteManagedUser,
   exportForCloudSync,
+  extractSessionTokenJti,
   getAuthStatus,
   getGlobalEngineSettings,
   getUserDailyUsage,
@@ -53,6 +54,7 @@ import {
   updateManagedUser,
   updateOwnProfile,
   verifySessionToken,
+  verifySessionTokenDetailed,
   getAdminAccount,
   type StoredAccountRecord,
 } from './server/accountsStore.ts';
@@ -1555,14 +1557,30 @@ function buildPracticeSystemInstruction(config: PracticeSessionConfig): string {
     '1. Speak ONLY ONE short practice segment per turn, then STOP speaking and wait silently for the trainee to interpret it.',
     '2. NEVER translate the segment for the trainee before they attempt it.',
     '3. After the trainee speaks their interpretation:',
-    `   - First give ULTRA-SHORT spoken feedback in ${feedbackLangName} (1 brief sentence max, 5-14 words).`,
-    `     * If accurate: say something concise and encouraging in ${feedbackLangName} like ${praiseExample} (optionally adding one 3-word polish tip in ${feedbackLangName}).`,
-    `     * If they missed a key detail or term: briefly point out the exact term/correction kindly in ${feedbackLangName} in one short sentence.`,
+    `   - Give ULTRA-SHORT, direct spoken feedback in ${feedbackLangName} with ZERO filler words (max 4-9 words).`,
+    `     * If accurate: say ${praiseExample} only.`,
+    `     * If a key term/number was missed: state ONLY the exact correction briefly in ${feedbackLangName}.`,
     `   - Immediately continue with the next segment of the scenario (e.g., ${nextCueExample} followed by the next spoken line in character), then wait silently again.`,
     '4. If the trainee asks you to repeat or speak slower (in any language), repeat the current segment clearly and wait again.',
-    `5. After the trainee completes segment ${config.totalTurns} (or asks to end the session / asks for final feedback), give a concise spoken final evaluation strictly in ${feedbackLangName} (2-3 short sentences: 1 strength, 1 concrete improvement tip, and encouragement).`,
+    `5. After the trainee completes segment ${config.totalTurns} (or asks to end the session / asks for final feedback), give a direct spoken final evaluation strictly in ${feedbackLangName} (1-2 short sentences max: 1 strength + 1 key fix, zero filler).`,
     '6. Keep your voice natural, crisp, and human — never read markdown symbols, bullet points, or stage directions aloud.',
   ].join('\n');
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientQuotaOrBusyError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.toLowerCase().includes('quota') ||
+    msg.toLowerCase().includes('rate limit')
+  );
 }
 
 async function generatePracticeFeedback(
@@ -1577,102 +1595,155 @@ async function generatePracticeFeedback(
   const feedbackLangName = getAppLocaleEnglishName(appLocale);
 
   const fallbackSummaryByLocale: Record<AppLocale, string> = {
-    es: 'Buena sesión de práctica. Sigue entrenando con segmentos cortos para afianzar precisión y agilidad.',
-    en: 'Great practice session. Keep training with short segments to build accuracy and speed.',
-    pt: 'Boa sessão de prática. Continue treinando com segmentos curtos para fortalecer a precisão e a agilidade.',
-    it: 'Ottima sessione di pratica. Continua ad allenarti con segmenti brevi per consolidare precisione e rapidità.',
+    es: 'Sesión completada. Mantén precisión en términos clave y ritmo constante.',
+    en: 'Session completed. Focus on key terminology accuracy and steady pace.',
+    pt: 'Sessão concluída. Mantenha precisão nos termos-chave e ritmo constante.',
+    it: 'Sessione completata. Mantieni precisione sui termini chiave e ritmo costante.',
   };
 
   const emptyTranscriptNoteByLocale: Record<AppLocale, string> = {
-    es: '(Sesión finalizada antes de completar turnos)',
-    en: '(Session ended before completing spoken turns)',
-    pt: '(Sessão encerrada antes de concluir os turnos)',
-    it: '(Sessione terminata prima di completare i turni)',
+    es: '(Sin turnos completados)',
+    en: '(No completed turns)',
+    pt: '(Sem turnos concluídos)',
+    it: '(Nessun turno completato)',
   };
 
-  const conversationText = transcript
-    .filter((t) => t.text.trim().length > 0)
-    .map((t) => `${t.role === 'agent' ? 'COACH/SCENARIO' : 'TRAINEE'}: ${t.text.trim()}`)
-    .join('\n');
+  // Compact transcript aggressively to minimize token usage and avoid rate-limit bursts
+  const compactLines: string[] = [];
+  let charBudget = 2000;
+  const recentTurns = transcript.filter((t) => t.text.trim().length > 0).slice(-16);
+  for (const t of recentTurns) {
+    const cleanText = t.text.replace(/\s+/g, ' ').trim().slice(0, 180);
+    const line = `${t.role === 'agent' ? 'A' : 'U'}: ${cleanText}`;
+    if (line.length > charBudget && compactLines.length > 0) break;
+    compactLines.push(line);
+    charBudget -= line.length + 1;
+  }
+  const conversationText = compactLines.join('\n');
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-3.5-flash-lite',
-    store: false,
-    system_instruction: [
-      `You are a senior ${langAName} <-> ${langBName} consecutive interpreting instructor.`,
-      `Analyze the practice session transcript and return practical, honest, concise coaching feedback written STRICTLY in ${feedbackLangName} as strict JSON.`,
-      'Rules:',
-      `- summary: 2-3 clear sentences strictly in ${feedbackLangName} summarizing overall accuracy, clarity, and fluency.`,
-      `- strengths: 2-3 short, specific strengths observed in the trainee turns, written strictly in ${feedbackLangName}.`,
-      `- improvements: 0-3 concrete phrasing or terminology corrections from actual turns (original trainee phrase, better interpretation in the target language, and a short tip written strictly in ${feedbackLangName}). If the trainee did great, include subtle polish suggestions.`,
-      `- suggestedVocab: 2-4 useful terms from this scenario (with word, language "${meta.langA}" or "${meta.langB}", pronunciation in IPA + easy phonetic guide for a ${feedbackLangName} reader separated by " · ", meaning written strictly in ${feedbackLangName}, and short example in the word's language).`,
-      `- Never invent turns that did not occur. If the session was very short, acknowledge it briefly in ${feedbackLangName} and still give helpful scenario terms.`,
-    ].join('\n'),
-    input: `Scenario: ${scenarioTitle}\nLanguage Pair: ${langAName} <-> ${langBName}\nRequired Feedback Language: ${feedbackLangName}\n\nTranscript:\n${conversationText || emptyTranscriptNoteByLocale[appLocale]}`,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: {
-        type: 'object',
-        properties: {
-          summary: { type: 'string' },
-          strengths: {
-            type: 'array',
-            items: { type: 'string' },
-          },
-          improvements: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                original: { type: 'string' },
-                better: { type: 'string' },
-                tip: { type: 'string' },
-              },
-              required: ['original', 'better', 'tip'],
+  const systemInstruction = [
+    `Concise ${langAName}<->${langBName} interpreting evaluator. Output strict JSON in ${feedbackLangName}.`,
+    'NO filler words, NO intros, NO generic praise. Be telegraphic and precise:',
+    `- summary: 1 direct sentence (max 18 words) in ${feedbackLangName} on accuracy and main fix.`,
+    `- strengths: 1-2 brief points (max 8 words each) in ${feedbackLangName}.`,
+    `- improvements: 0-2 real fixes from U turns only (short original, crisp target better, tip max 8 words in ${feedbackLangName}).`,
+    `- suggestedVocab: 1-3 key terms (word, language "${meta.langA}"|"${meta.langB}", short phonetic pronunciation, meaning max 6 words in ${feedbackLangName}, short example max 10 words).`,
+    '- Never invent turns. If very short, state it briefly and give 2 key scenario terms.',
+  ].join('\n');
+
+  const promptInput = `Scenario: ${scenarioTitle.slice(0, 80)}\nPair: ${langAName}<->${langBName}\nLang: ${feedbackLangName}\n${conversationText || emptyTranscriptNoteByLocale[appLocale]}`;
+
+  const responseFormat = {
+    type: 'text' as const,
+    mime_type: 'application/json',
+    schema: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string' },
+        strengths: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+        improvements: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              original: { type: 'string' },
+              better: { type: 'string' },
+              tip: { type: 'string' },
             },
-          },
-          suggestedVocab: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                word: { type: 'string' },
-                language: { type: 'string' },
-                pronunciation: { type: 'string' },
-                meaning: { type: 'string' },
-                example: { type: 'string' },
-              },
-              required: ['word', 'language', 'pronunciation', 'meaning', 'example'],
-            },
+            required: ['original', 'better', 'tip'],
           },
         },
-        required: ['summary', 'strengths', 'improvements', 'suggestedVocab'],
+        suggestedVocab: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              word: { type: 'string' },
+              language: { type: 'string' },
+              pronunciation: { type: 'string' },
+              meaning: { type: 'string' },
+              example: { type: 'string' },
+            },
+            required: ['word', 'language', 'pronunciation', 'meaning', 'example'],
+          },
+        },
       },
+      required: ['summary', 'strengths', 'improvements', 'suggestedVocab'],
     },
-  });
+  };
 
-  const rawJson = (interaction.output_text ?? '{}').trim();
+  // Try lightweight model first; on 429/busy burst, switch immediately to separate free-tier model bucket, then retry once with brief backoff
+  const attempts: Array<{
+    model: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
+    thinkingLevel: 'minimal' | 'low';
+    delayBeforeMs: number;
+  }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayBeforeMs: 0 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: 'low', delayBeforeMs: 250 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayBeforeMs: 2200 },
+  ];
+
+  let lastError: unknown = null;
+  let rawJson = '';
+
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await sleepMs(attempt.delayBeforeMs);
+    }
+    try {
+      const interaction = await ai.interactions.create({
+        model: attempt.model,
+        store: false,
+        generation_config: {
+          thinking_level: attempt.thinkingLevel,
+        },
+        system_instruction: systemInstruction,
+        input: promptInput,
+        response_format: responseFormat,
+      });
+      rawJson = (interaction.output_text ?? '').trim();
+      if (rawJson) break;
+    } catch (err) {
+      lastError = err;
+      if (!isTransientQuotaOrBusyError(err)) {
+        throw err;
+      }
+      console.warn(
+        `[practice/feedback] ${attempt.model} busy/rate-limited, trying next route...`
+      );
+    }
+  }
+
+  if (!rawJson) {
+    throw lastError ?? new Error('No se recibió respuesta del evaluador.');
+  }
+
   const parsed = JSON.parse(rawJson) as Partial<PracticeFeedbackReport>;
 
   return {
     summary: parsed.summary?.trim() || fallbackSummaryByLocale[appLocale],
-    strengths: Array.isArray(parsed.strengths) ? parsed.strengths.slice(0, 4) : [],
-    improvements: Array.isArray(parsed.improvements) ? parsed.improvements.slice(0, 4) : [],
+    strengths: Array.isArray(parsed.strengths) ? parsed.strengths.slice(0, 3) : [],
+    improvements: Array.isArray(parsed.improvements) ? parsed.improvements.slice(0, 3) : [],
     suggestedVocab: Array.isArray(parsed.suggestedVocab)
-      ? parsed.suggestedVocab.slice(0, 5).map((item) => ({
-          word: String(item.word || '').trim(),
-          language:
-            item.language === 'pt' ||
-            item.language === 'es' ||
-            item.language === 'en' ||
-            item.language === 'it'
-              ? item.language
-              : meta.langA,
-          pronunciation: String(item.pronunciation || '').trim(),
-          meaning: String(item.meaning || '').trim(),
-          example: String(item.example || '').trim(),
-        })).filter((v) => v.word.length > 0)
+      ? parsed.suggestedVocab
+          .slice(0, 3)
+          .map((item) => ({
+            word: String(item.word || '').trim(),
+            language:
+              item.language === 'pt' ||
+              item.language === 'es' ||
+              item.language === 'en' ||
+              item.language === 'it'
+                ? item.language
+                : meta.langA,
+            pronunciation: String(item.pronunciation || '').trim(),
+            meaning: String(item.meaning || '').trim(),
+            example: String(item.example || '').trim(),
+          }))
+          .filter((v) => v.word.length > 0)
       : [],
   };
 }
@@ -1882,12 +1953,22 @@ async function startServer() {
 
   const requireAuth: express.RequestHandler = (req, res, next) => {
     const token = extractBearerToken(req);
-    const user = verifySessionToken(token);
-    if (!user || !token) {
-      res.status(401).json({ error: 'Sesión expirada o no iniciada. Inicia sesión nuevamente.' });
+    const verified = verifySessionTokenDetailed(token);
+    if (!verified.ok || !token) {
+      if (!verified.ok && verified.reason === 'replaced') {
+        res.status(401).json({
+          error: 'Tu sesión se cerró porque iniciaste sesión en otro dispositivo.',
+          code: 'SESSION_REPLACED',
+        });
+        return;
+      }
+      res.status(401).json({
+        error: 'Sesión expirada o no iniciada. Inicia sesión nuevamente.',
+        code: 'SESSION_EXPIRED',
+      });
       return;
     }
-    (req as AuthedRequest).authUser = user;
+    (req as AuthedRequest).authUser = verified.user;
     (req as AuthedRequest).authToken = token;
     next();
   };
@@ -1931,6 +2012,29 @@ async function startServer() {
         listener(user);
       } catch {
         // Ignore stale listener errors
+      }
+    }
+  };
+
+  // Single-device session enforcement: kick previous WebSocket sessions immediately on new login
+  interface ActiveSessionKicker {
+    getSession: () => { userId: string; jti: string } | null;
+    kick: (reason: 'signed_in_elsewhere' | 'account_disabled') => void;
+  }
+  const activeSessionKickers = new Set<ActiveSessionKicker>();
+  const kickOtherSessions = (
+    userId: string,
+    keepJti: string | null,
+    reason: 'signed_in_elsewhere' | 'account_disabled' = 'signed_in_elsewhere'
+  ) => {
+    for (const entry of activeSessionKickers) {
+      try {
+        const sess = entry.getSession();
+        if (!sess || sess.userId !== userId) continue;
+        if (keepJti && sess.jti === keepJti) continue;
+        entry.kick(reason);
+      } catch {
+        // Ignore stale socket errors
       }
     }
   };
@@ -2003,6 +2107,7 @@ async function startServer() {
       return;
     }
     const token = issueSessionToken(getAdminAccount());
+    kickOtherSessions(result.user.id, extractSessionTokenJti(token), 'signed_in_elsewhere');
     res.status(201).json({
       token,
       user: result.user,
@@ -2025,6 +2130,7 @@ async function startServer() {
       return;
     }
     touchHttpPresence(result.user.id);
+    kickOtherSessions(result.user.id, extractSessionTokenJti(result.token), 'signed_in_elsewhere');
     res.json({
       token: result.token,
       user: result.user,
@@ -2205,6 +2311,7 @@ async function startServer() {
   });
 
   app.patch('/api/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
+    const adminUser = (req as AuthedRequest).authUser!;
     const accountId = String(req.params.id || '').trim().toLowerCase();
     const {
       canUsePractice,
@@ -2221,25 +2328,32 @@ async function startServer() {
       active?: boolean;
       password?: string;
     };
-    const result = updateManagedUser(accountId, {
-      canUsePractice: typeof canUsePractice === 'boolean' ? canUsePractice : undefined,
-      canChangeAsrEngine: typeof canChangeAsrEngine === 'boolean' ? canChangeAsrEngine : undefined,
-      canChangeTranslationEngine:
-        typeof canChangeTranslationEngine === 'boolean'
-          ? canChangeTranslationEngine
-          : undefined,
-      canUseOriginalTranslationMode:
-        typeof canUseOriginalTranslationMode === 'boolean'
-          ? canUseOriginalTranslationMode
-          : undefined,
-      active: typeof active === 'boolean' ? active : undefined,
-      password: typeof password === 'string' ? password : undefined,
-    });
+    const result = updateManagedUser(
+      accountId,
+      {
+        canUsePractice: typeof canUsePractice === 'boolean' ? canUsePractice : undefined,
+        canChangeAsrEngine: typeof canChangeAsrEngine === 'boolean' ? canChangeAsrEngine : undefined,
+        canChangeTranslationEngine:
+          typeof canChangeTranslationEngine === 'boolean'
+            ? canChangeTranslationEngine
+            : undefined,
+        canUseOriginalTranslationMode:
+          typeof canUseOriginalTranslationMode === 'boolean'
+            ? canUseOriginalTranslationMode
+            : undefined,
+        active: typeof active === 'boolean' ? active : undefined,
+        password: typeof password === 'string' ? password : undefined,
+      },
+      adminUser.username
+    );
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
     broadcastUserUpdate(result.user);
+    if (!result.user.active) {
+      kickOtherSessions(result.user.id, null, 'account_disabled');
+    }
     res.json({ user: result.user });
   });
 
@@ -2991,22 +3105,79 @@ async function startServer() {
     };
 
     let practiceAuthToken: string | null = null;
+    let practiceSessionInfo: { userId: string; jti: string } | null = null;
+
+    const practiceKicker: ActiveSessionKicker = {
+      getSession: () => practiceSessionInfo,
+      kick: (reason) => {
+        closePracticeSession();
+        practiceSessionInfo = null;
+        practiceAuthToken = null;
+        if (clientWs.readyState === WebSocket.OPEN) {
+          sendPracticeJson(clientWs, { type: 'session_revoked', reason });
+          setTimeout(() => {
+            try {
+              clientWs.close(4001, reason);
+            } catch {
+              // Ignore close errors
+            }
+          }, 80);
+        }
+      },
+    };
+    activeSessionKickers.add(practiceKicker);
 
     clientWs.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString()) as PracticeClientWsMessage;
         if (msg.type === 'auth') {
           practiceAuthToken = typeof msg.token === 'string' ? msg.token : null;
+          const verified = verifySessionTokenDetailed(practiceAuthToken);
+          if (verified.ok) {
+            practiceSessionInfo = { userId: verified.user.id, jti: verified.jti };
+          } else {
+            practiceSessionInfo = null;
+            if (verified.reason === 'replaced') {
+              sendPracticeJson(clientWs, {
+                type: 'session_revoked',
+                reason: 'signed_in_elsewhere',
+              });
+              setTimeout(() => {
+                try {
+                  clientWs.close(4001, 'signed_in_elsewhere');
+                } catch {
+                  // Ignore
+                }
+              }, 80);
+            }
+          }
           return;
         }
-        const currentUser = verifySessionToken(practiceAuthToken);
-        if (!currentUser) {
+        const verified = verifySessionTokenDetailed(practiceAuthToken);
+        if (!verified.ok) {
+          if (verified.reason === 'replaced') {
+            closePracticeSession();
+            sendPracticeJson(clientWs, {
+              type: 'session_revoked',
+              reason: 'signed_in_elsewhere',
+            });
+            setTimeout(() => {
+              try {
+                clientWs.close(4001, 'signed_in_elsewhere');
+              } catch {
+                // Ignore
+              }
+            }, 80);
+            return;
+          }
           sendPracticeJson(clientWs, {
             type: 'error',
             message: 'Sesión no autenticada. Inicia sesión nuevamente.',
           });
           return;
         }
+        const currentUser = verified.user;
+        practiceSessionInfo = { userId: currentUser.id, jti: verified.jti };
         if (currentUser.role !== 'admin' && !currentUser.canUsePractice) {
           closePracticeSession();
           sendPracticeJson(clientWs, {
@@ -3044,6 +3215,8 @@ async function startServer() {
     });
 
     clientWs.on('close', () => {
+      activeSessionKickers.delete(practiceKicker);
+      practiceSessionInfo = null;
       closePracticeSession();
     });
   });
@@ -3590,11 +3763,16 @@ async function startServer() {
             // so captions continue smoothly instead of spamming quota errors on every phrase!
             if (!ctx.precisionLiveFallback) {
               ctx.precisionLiveFallback = true;
+              const authedUser = verifySessionToken(wsAuthToken);
+              const canSeeAsr = Boolean(
+                authedUser && (authedUser.role === 'admin' || authedUser.canChangeAsrEngine)
+              );
               sendJson(clientWs, {
                 type: 'notice',
                 level: 'info',
-                message:
-                  'Audio Precisión alcanzó el límite de llamadas por minuto. Se activó Gemini Live Transcribe automáticamente para continuar sin cortar subtítulos.',
+                message: canSeeAsr
+                  ? 'Audio Precisión alcanzó el límite de llamadas por minuto. Se activó Gemini Live Transcribe automáticamente para continuar sin cortar subtítulos.'
+                  : 'Se optimizó automáticamente la transcripción en vivo para mantener los subtítulos continuos.',
               });
               connectAsrSession(ctx);
             } else {
@@ -3755,11 +3933,16 @@ async function startServer() {
               }
               ctx.reconnectAttempts += 1;
               if (ctx.reconnectAttempts > 8) {
+                const authedUser = verifySessionToken(wsAuthToken);
+                const canSeeAsr = Boolean(
+                  authedUser && (authedUser.role === 'admin' || authedUser.canChangeAsrEngine)
+                );
                 sendJson(clientWs, {
                   type: 'notice',
                   level: 'warning',
-                  message:
-                    'Gemini Live Directo se interrumpió repetidamente. Intenta reiniciar la fuente de audio.',
+                  message: canSeeAsr
+                    ? 'Gemini Live Directo se interrumpió repetidamente. Intenta reiniciar la fuente de audio.'
+                    : 'La transcripción en vivo se interrumpió repetidamente. Intenta reiniciar la fuente de audio.',
                 });
                 return;
               }
@@ -3985,20 +4168,46 @@ async function startServer() {
     let lastAsrSignature = '';
     let wsAuthToken: string | null = null;
     let wsPresenceUserId: string | null = null;
+    let wsSessionInfo: { userId: string; jti: string } | null = null;
 
-    const releaseWsPresence = () => {
+    const releaseWsPresence = (preserveHttpHeartbeat = false) => {
       if (!wsPresenceUserId) return;
       const uid = wsPresenceUserId;
       wsPresenceUserId = null;
       const nextCount = Math.max(0, (onlineWsCounts.get(uid) ?? 1) - 1);
       if (nextCount <= 0) {
         onlineWsCounts.delete(uid);
-        recentHttpHeartbeat.delete(uid);
+        if (!preserveHttpHeartbeat) {
+          recentHttpHeartbeat.delete(uid);
+        }
       } else {
         onlineWsCounts.set(uid, nextCount);
       }
       broadcastPresence();
     };
+
+    const wsKicker: ActiveSessionKicker = {
+      getSession: () => wsSessionInfo,
+      kick: (reason) => {
+        wsSessionInfo = null;
+        wsAuthToken = null;
+        stopChannel('screen', false);
+        stopChannel('mic', false);
+        // Preserve recentHttpHeartbeat when replaced by a newer device login so the user stays marked online
+        releaseWsPresence(reason === 'signed_in_elsewhere');
+        if (clientWs.readyState === WebSocket.OPEN) {
+          sendJson(clientWs, { type: 'session_revoked', reason });
+          setTimeout(() => {
+            try {
+              clientWs.close(4001, reason);
+            } catch {
+              // Ignore close errors
+            }
+          }, 80);
+        }
+      },
+    };
+    activeSessionKickers.add(wsKicker);
 
     const handleGlobalEnginesBroadcast = (settings: GlobalEngineSettings) => {
       if (clientWs.readyState !== WebSocket.OPEN) return;
@@ -4045,8 +4254,10 @@ async function startServer() {
         const msg = JSON.parse(raw.toString()) as ClientWsMessage;
         if (msg.type === 'auth') {
           wsAuthToken = typeof msg.token === 'string' ? msg.token : null;
-          const authed = verifySessionToken(wsAuthToken);
-          if (authed) {
+          const verified = verifySessionTokenDetailed(wsAuthToken);
+          if (verified.ok) {
+            const authed = verified.user;
+            wsSessionInfo = { userId: authed.id, jti: verified.jti };
             if (wsPresenceUserId !== authed.id) {
               releaseWsPresence();
               wsPresenceUserId = authed.id;
@@ -4069,12 +4280,30 @@ async function startServer() {
               });
             }
           } else {
-            releaseWsPresence();
+            wsSessionInfo = null;
+            releaseWsPresence(verified.reason === 'replaced');
+            if (verified.reason === 'replaced') {
+              sendJson(clientWs, {
+                type: 'session_revoked',
+                reason: 'signed_in_elsewhere',
+              });
+              setTimeout(() => {
+                try {
+                  clientWs.close(4001, 'signed_in_elsewhere');
+                } catch {
+                  // Ignore
+                }
+              }, 80);
+            }
           }
           return;
         }
-        const currentUser = verifySessionToken(wsAuthToken);
-        if (!currentUser) {
+        const verified = verifySessionTokenDetailed(wsAuthToken);
+        if (!verified.ok) {
+          if (verified.reason === 'replaced') {
+            wsKicker.kick('signed_in_elsewhere');
+            return;
+          }
           if (msg.type === 'start_channel') {
             sendJson(clientWs, {
               type: 'channel_error',
@@ -4084,6 +4313,8 @@ async function startServer() {
           }
           return;
         }
+        const currentUser = verified.user;
+        wsSessionInfo = { userId: currentUser.id, jti: verified.jti };
         if (msg.type === 'config') {
           const globalEngines = getGlobalEngineSettings();
           const nextPair = normalizeLanguagePair(msg.pair);
@@ -4232,6 +4463,8 @@ async function startServer() {
     });
 
     clientWs.on('close', () => {
+      activeSessionKickers.delete(wsKicker);
+      wsSessionInfo = null;
       activeEngineListeners.delete(handleGlobalEnginesBroadcast);
       activeUserListeners.delete(handleUserUpdateBroadcast);
       activePresenceListeners.delete(handlePresenceBroadcast);

@@ -114,7 +114,19 @@ const COPY: Record<
     markRead: string;
     clearAll: string;
     asrChanged: string;
+    asrChangedGeneric: string;
     translationChanged: string;
+    translationChangedGeneric: string;
+    permGrantedPrefix: string;
+    permRevokedPrefix: string;
+    permPracticeName: string;
+    permAsrName: string;
+    permTranslationName: string;
+    permOrigTransName: string;
+    adminPasswordUpdated: string;
+    accountReactivated: string;
+    accountPaused: string;
+    profileUpdatedByAdmin: string;
     byAdmin: string;
     usageTitle: string;
     appUsageTime: string;
@@ -147,7 +159,19 @@ const COPY: Record<
     markRead: 'Marcar leídas',
     clearAll: 'Limpiar',
     asrChanged: 'El motor de transcripción ha sido cambiado a',
+    asrChangedGeneric: 'El motor de transcripción ha sido actualizado por el administrador.',
     translationChanged: 'El motor de traducción ha sido cambiado a',
+    translationChangedGeneric: 'El motor de traducción ha sido actualizado por el administrador.',
+    permGrantedPrefix: 'Se te ha otorgado el permiso de',
+    permRevokedPrefix: 'Se ha desactivado el permiso de',
+    permPracticeName: 'Modo Práctica',
+    permAsrName: 'cambiar el motor de transcripción',
+    permTranslationName: 'cambiar el motor de traducción',
+    permOrigTransName: 'modo Original / Traducción',
+    adminPasswordUpdated: 'Tu contraseña fue actualizada por el administrador.',
+    accountReactivated: 'Tu cuenta fue reactivada.',
+    accountPaused: 'Tu cuenta fue pausada temporalmente.',
+    profileUpdatedByAdmin: 'Tu perfil fue actualizado por el administrador.',
     byAdmin: 'por',
     usageTitle: 'Resumen de actividad',
     appUsageTime: 'Tiempo de uso de la aplicación',
@@ -179,7 +203,19 @@ const COPY: Record<
     markRead: 'Mark as read',
     clearAll: 'Clear',
     asrChanged: 'The transcription engine has been changed to',
+    asrChangedGeneric: 'The transcription engine has been updated by the administrator.',
     translationChanged: 'The translation engine has been changed to',
+    translationChangedGeneric: 'The translation engine has been updated by the administrator.',
+    permGrantedPrefix: 'You have been granted permission for',
+    permRevokedPrefix: 'Permission was turned off for',
+    permPracticeName: 'Practice Mode',
+    permAsrName: 'changing the transcription engine',
+    permTranslationName: 'changing the translation engine',
+    permOrigTransName: 'Original / Translation mode',
+    adminPasswordUpdated: 'Your password was updated by the administrator.',
+    accountReactivated: 'Your account has been reactivated.',
+    accountPaused: 'Your account was paused temporarily.',
+    profileUpdatedByAdmin: 'Your profile was updated by the administrator.',
     byAdmin: 'by',
     usageTitle: 'Activity summary',
     appUsageTime: 'App usage time',
@@ -211,7 +247,19 @@ const COPY: Record<
     markRead: 'Marcar como lidas',
     clearAll: 'Limpar',
     asrChanged: 'O motor de transcrição foi alterado para',
+    asrChangedGeneric: 'O motor de transcrição foi atualizado pelo administrador.',
     translationChanged: 'O motor de tradução foi alterado para',
+    translationChangedGeneric: 'O motor de tradução foi atualizado pelo administrador.',
+    permGrantedPrefix: 'Você recebeu permissão para',
+    permRevokedPrefix: 'A permissão foi desativada para',
+    permPracticeName: 'Modo Prática',
+    permAsrName: 'alterar o motor de transcrição',
+    permTranslationName: 'alterar o motor de tradução',
+    permOrigTransName: 'modo Original / Tradução',
+    adminPasswordUpdated: 'Sua senha foi atualizada pelo administrador.',
+    accountReactivated: 'Sua conta foi reativada.',
+    accountPaused: 'Sua conta foi pausada temporariamente.',
+    profileUpdatedByAdmin: 'Seu perfil foi atualizado pelo administrador.',
     byAdmin: 'por',
     usageTitle: 'Resumo de atividade',
     appUsageTime: 'Tempo de uso do aplicativo',
@@ -243,7 +291,19 @@ const COPY: Record<
     markRead: 'Segna come lette',
     clearAll: 'Cancella',
     asrChanged: 'Il motore di trascrizione è stato cambiato in',
+    asrChangedGeneric: 'Il motore di trascrizione è stato aggiornato dall’amministratore.',
     translationChanged: 'Il motore di traduzione è stato cambiato in',
+    translationChangedGeneric: 'Il motore di traduzione è stato aggiornato dall’amministratore.',
+    permGrantedPrefix: 'Ti è stato concesso il permesso per',
+    permRevokedPrefix: 'Il permesso è stato disattivato per',
+    permPracticeName: 'Modalità Pratica',
+    permAsrName: 'cambiare il motore di trascrizione',
+    permTranslationName: 'cambiare il motore di traduzione',
+    permOrigTransName: 'modalità Originale / Traduzione',
+    adminPasswordUpdated: 'La tua password è stata aggiornata dall’amministratore.',
+    accountReactivated: 'Il tuo account è stato riattivato.',
+    accountPaused: 'Il tuo account è stato sospeso temporaneamente.',
+    profileUpdatedByAdmin: 'Il tuo profilo è stato aggiornato dall’amministratore.',
     byAdmin: 'da',
     usageTitle: 'Riepilogo attività',
     appUsageTime: 'Tempo di utilizzo dell’app',
@@ -714,37 +774,90 @@ export function AccountModal({
                 </div>
               </div>
 
-              <ul className="max-h-40 space-y-2 overflow-y-auto pr-1">
-                {notifications.map((notif) => (
-                  <li
-                    key={notif.id}
-                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 text-xs ${
-                      !notif.read
-                        ? 'border-blue-200/90 bg-blue-50/70 text-zinc-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-zinc-100'
-                        : 'border-[var(--app-border)] bg-[var(--app-bg)] text-zinc-600 dark:text-zinc-400'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                        !notif.read ? 'bg-blue-600 dark:bg-blue-400' : 'bg-zinc-300 dark:bg-zinc-600'
+              <ul className="max-h-48 space-y-2 overflow-y-auto pr-1">
+                {notifications.map((notif) => {
+                  const renderBody = () => {
+                    if (notif.kind === 'asr_changed' || notif.kind === 'translation_changed') {
+                      const canRevealEngine =
+                        currentUser.role === 'admin' ||
+                        (notif.kind === 'asr_changed'
+                          ? currentUser.canChangeAsrEngine
+                          : currentUser.canChangeTranslationEngine);
+                      if (!canRevealEngine || !notif.engineId) {
+                        return notif.kind === 'asr_changed'
+                          ? c.asrChangedGeneric
+                          : c.translationChangedGeneric;
+                      }
+                      return (
+                        <>
+                          {notif.kind === 'asr_changed' ? c.asrChanged : c.translationChanged}{' '}
+                          <strong className="font-semibold text-zinc-950 dark:text-white">
+                            {getEngineName(notif.engineId)}
+                          </strong>
+                          .
+                        </>
+                      );
+                    }
+                    if (
+                      notif.kind === 'permission_practice' ||
+                      notif.kind === 'permission_asr_engine' ||
+                      notif.kind === 'permission_translation_engine' ||
+                      notif.kind === 'permission_original_translation'
+                    ) {
+                      const permName =
+                        notif.kind === 'permission_practice'
+                          ? c.permPracticeName
+                          : notif.kind === 'permission_asr_engine'
+                            ? c.permAsrName
+                            : notif.kind === 'permission_translation_engine'
+                              ? c.permTranslationName
+                              : c.permOrigTransName;
+                      return (
+                        <>
+                          {notif.enabled ? c.permGrantedPrefix : c.permRevokedPrefix}{' '}
+                          <strong className="font-semibold text-zinc-950 dark:text-white">
+                            {permName}
+                          </strong>
+                          .
+                        </>
+                      );
+                    }
+                    if (notif.kind === 'password_updated') {
+                      return c.adminPasswordUpdated;
+                    }
+                    if (notif.kind === 'account_status_changed') {
+                      return notif.enabled ? c.accountReactivated : c.accountPaused;
+                    }
+                    return c.profileUpdatedByAdmin;
+                  };
+
+                  return (
+                    <li
+                      key={notif.id}
+                      className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 text-xs ${
+                        !notif.read
+                          ? 'border-blue-200/90 bg-blue-50/70 text-zinc-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-zinc-100'
+                          : 'border-[var(--app-border)] bg-[var(--app-bg)] text-zinc-600 dark:text-zinc-400'
                       }`}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="leading-snug">
-                        {notif.kind === 'asr_changed' ? c.asrChanged : c.translationChanged}{' '}
-                        <strong className="font-semibold text-zinc-950 dark:text-white">
-                          {getEngineName(notif.engineId)}
-                        </strong>
-                        .
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-zinc-400 dark:text-zinc-500">
-                        {c.byAdmin} {notif.updatedBy}
-                        {notif.createdAt ? ` · ${formatNotificationTime(notif.createdAt, locale)}` : ''}
-                      </p>
-                    </div>
-                  </li>
-                ))}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                          !notif.read ? 'bg-blue-600 dark:bg-blue-400' : 'bg-zinc-300 dark:bg-zinc-600'
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="leading-snug">{renderBody()}</p>
+                        <p className="mt-0.5 text-[11px] text-zinc-400 dark:text-zinc-500">
+                          {c.byAdmin} {notif.updatedBy}
+                          {notif.createdAt
+                            ? ` · ${formatNotificationTime(notif.createdAt, locale)}`
+                            : ''}
+                        </p>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}

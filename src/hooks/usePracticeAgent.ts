@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { startAudioCapture, type AudioCaptureHandle } from '../lib/audioCapture';
-import { authFetch, getAuthToken } from '../lib/authClient';
+import { authFetch, getAuthToken, triggerUnauthorized } from '../lib/authClient';
 import { PcmStreamPlayer } from '../lib/pcmPlayer';
 import type {
   AppLocale,
@@ -267,6 +267,10 @@ export function usePracticeAgent({ selectedMicId, onBeforeStartMic }: UsePractic
               teardownMediaAndSocket();
               setStatus('idle');
             }
+          } else if (msg.type === 'session_revoked') {
+            teardownMediaAndSocket();
+            setStatus('idle');
+            triggerUnauthorized(msg.reason === 'signed_in_elsewhere' ? 'replaced' : 'expired');
           }
         } catch {
           // Ignore malformed frame
@@ -377,6 +381,10 @@ export function usePracticeAgent({ selectedMicId, onBeforeStartMic }: UsePractic
       setStatus('idle');
       return;
     }
+
+    // Brief settle so the live voice socket closes cleanly before requesting concise feedback
+    setStatus('evaluating');
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
 
     await fetchFeedbackReport({
       pair: configSnapshot.pair,

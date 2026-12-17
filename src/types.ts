@@ -52,12 +52,22 @@ export type ThemeMode =
 
 export type UserRole = 'admin' | 'user';
 
-export type AccountNotificationKind = 'asr_changed' | 'translation_changed';
+export type AccountNotificationKind =
+  | 'asr_changed'
+  | 'translation_changed'
+  | 'permission_practice'
+  | 'permission_asr_engine'
+  | 'permission_translation_engine'
+  | 'permission_original_translation'
+  | 'password_updated'
+  | 'account_status_changed'
+  | 'profile_updated';
 
 export interface AccountNotification {
   id: string;
   kind: AccountNotificationKind;
-  engineId: string;
+  engineId?: string;
+  enabled?: boolean;
   updatedBy: string;
   createdAt: string;
   read: boolean;
@@ -280,6 +290,10 @@ export type ServerWsMessage =
       onlineUserIds: string[];
     }
   | {
+      type: 'session_revoked';
+      reason: 'signed_in_elsewhere' | 'account_disabled' | 'expired';
+    }
+  | {
       type: 'interim';
       channel: AudioChannel;
       pair: LanguagePair;
@@ -413,5 +427,9 @@ export type PracticeServerWsMessage =
     }
   | {
       type: 'closed';
+    }
+  | {
+      type: 'session_revoked';
+      reason: 'signed_in_elsewhere' | 'account_disabled' | 'expired';
     };
 

@@ -41,6 +41,7 @@ interface UseLiveTranslatorOptions {
   onGlobalEnginesUpdated?: (settings: GlobalEngineSettings) => void;
   onUserUpdated?: (user: AppUser) => void;
   onPresenceUpdated?: (onlineUserIds: string[]) => void;
+  onSessionRevoked?: (reason: 'signed_in_elsewhere' | 'account_disabled' | 'expired') => void;
 }
 
 const EMPTY_LIVE_CONTEXT: LiveConversationContext = {
@@ -77,6 +78,7 @@ export function useLiveTranslator({
   onGlobalEnginesUpdated,
   onUserUpdated,
   onPresenceUpdated,
+  onSessionRevoked,
 }: UseLiveTranslatorOptions) {
   const [channels, setChannels] = useState<Record<AudioChannel, ChannelUiState>>({
     screen: { ...INITIAL_CHANNEL_STATE },
@@ -145,6 +147,7 @@ export function useLiveTranslator({
   const onGlobalEnginesUpdatedRef = useRef(onGlobalEnginesUpdated);
   const onUserUpdatedRef = useRef(onUserUpdated);
   const onPresenceUpdatedRef = useRef(onPresenceUpdated);
+  const onSessionRevokedRef = useRef(onSessionRevoked);
 
   authenticatedRef.current = authenticated;
   pairRef.current = pair;
@@ -158,6 +161,7 @@ export function useLiveTranslator({
   onGlobalEnginesUpdatedRef.current = onGlobalEnginesUpdated;
   onUserUpdatedRef.current = onUserUpdated;
   onPresenceUpdatedRef.current = onPresenceUpdated;
+  onSessionRevokedRef.current = onSessionRevoked;
 
   const isAnyListening =
     channels.screen.status === 'listening' ||
@@ -295,6 +299,16 @@ export function useLiveTranslator({
 
     if (msg.type === 'presence_updated') {
       onPresenceUpdatedRef.current?.(msg.onlineUserIds);
+      return;
+    }
+
+    if (msg.type === 'session_revoked') {
+      authenticatedRef.current = false;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      onSessionRevokedRef.current?.(msg.reason);
       return;
     }
 
@@ -452,11 +466,11 @@ export function useLiveTranslator({
         reject(new Error('No se pudo conectar con el servidor de traducción en tiempo real.'));
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         wsRef.current = null;
         wsConnectingPromiseRef.current = null;
 
-        if (unmountedRef.current) return;
+        if (unmountedRef.current || event.code === 4001) return;
 
         const activeServerChannels = (['screen', 'mic'] as AudioChannel[]).filter(
           (ch) =>

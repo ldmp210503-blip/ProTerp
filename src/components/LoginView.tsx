@@ -6,9 +6,10 @@ import { BrandLogo } from './BrandLogo';
 
 interface LoginViewProps {
   onAuthenticated: (token: string, user: AppUser, globalEngines?: GlobalEngineSettings) => void;
+  sessionNotice?: 'replaced' | null;
 }
 
-export function LoginView({ onAuthenticated }: LoginViewProps) {
+export function LoginView({ onAuthenticated, sessionNotice }: LoginViewProps) {
   const { locale, setLocale, t } = useI18n();
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -274,6 +275,14 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
           </form>
         ) : (
           <form onSubmit={handleLogin} className="space-y-4">
+            {sessionNotice === 'replaced' && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                {t('login.sessionReplaced')}
+              </div>
+            )}
             <div>
               <label
                 htmlFor="login-username"

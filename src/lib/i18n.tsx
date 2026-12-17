@@ -60,6 +60,8 @@ const ES_MESSAGES = {
   'login.invalidCredentials': 'Usuario o contraseña incorrectos.',
   'login.connectionError': 'No se pudo conectar con el servidor. Intenta de nuevo.',
   'login.appLanguage': 'Lenguaje de la aplicación',
+  'login.sessionReplaced':
+    'Tu sesión se cerró porque esta cuenta inició sesión en otro dispositivo. Solo se permite una sesión activa a la vez.',
 
   // AudioControlBar
   'audio.screen': 'Pantalla',
@@ -295,6 +297,8 @@ const EN_MESSAGES: Record<I18nKey, string> = {
   'login.invalidCredentials': 'Incorrect username or password.',
   'login.connectionError': 'Could not connect to the server. Please try again.',
   'login.appLanguage': 'App language',
+  'login.sessionReplaced':
+    'Your session was closed because this account signed in on another device. Only one active session is allowed at a time.',
 
   'audio.screen': 'Screen',
   'audio.screenActive': 'Screen active',
@@ -521,6 +525,8 @@ const PT_MESSAGES: Record<I18nKey, string> = {
   'login.invalidCredentials': 'Usuário ou senha incorretos.',
   'login.connectionError': 'Não foi possível conectar ao servidor. Tente novamente.',
   'login.appLanguage': 'Idioma do aplicativo',
+  'login.sessionReplaced':
+    'Sua sessão foi encerrada porque esta conta entrou em outro dispositivo. Apenas uma sessão ativa por vez é permitida.',
 
   'audio.screen': 'Tela',
   'audio.screenActive': 'Tela ativa',
@@ -747,6 +753,8 @@ const IT_MESSAGES: Record<I18nKey, string> = {
   'login.invalidCredentials': 'Nome utente o password errati.',
   'login.connectionError': 'Impossibile connettersi al server. Riprova.',
   'login.appLanguage': "Lingua dell'applicazione",
+  'login.sessionReplaced':
+    'La tua sessione è stata chiusa perché questo account ha effettuato l’accesso da un altro dispositivo. È consentita una sola sessione attiva alla volta.',
 
   'audio.screen': 'Schermo',
   'audio.screenActive': 'Schermo attivo',

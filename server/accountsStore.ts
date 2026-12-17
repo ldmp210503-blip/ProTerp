@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
   AccountNotification,
+  AccountNotificationKind,
   AdminUserSummary,
   AppUser,
   DailyUsageReport,
@@ -30,6 +31,7 @@ export interface StoredAccountRecord {
   canUseOriginalTranslationMode: boolean;
   active: boolean;
   passwordHash: string;
+  activeSessionJti?: string;
   notifications?: AccountNotification[];
   createdAt: string;
   updatedAt: string;
@@ -46,14 +48,36 @@ const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{2,32}$/;
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const AVATAR_DATA_URL_PATTERN = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_AVATAR_DATA_URL_LENGTH = 220_000;
-const MAX_NOTIFICATIONS_PER_USER = 20;
+const MAX_NOTIFICATIONS_PER_USER = 25;
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+const VALID_NOTIFICATION_KINDS = new Set<AccountNotificationKind>([
+  'asr_changed',
+  'translation_changed',
+  'permission_practice',
+  'permission_asr_engine',
+  'permission_translation_engine',
+  'permission_original_translation',
+  'password_updated',
+  'account_status_changed',
+  'profile_updated',
+]);
 
 // Ephemeral in-memory signing key fallback if SESSION_SECRET is unset
 const SESSION_SIGNING_KEY =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
 const revokedTokenIds = new Set<string>();
+const replacedTokenIds = new Set<string>();
+const MAX_TRACKED_REVOKED_TOKENS = 2000;
+
+function trackTokenInSet(set: Set<string>, jti: string): void {
+  if (set.size >= MAX_TRACKED_REVOKED_TOKENS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(jti);
+}
 
 function normalizeAccountId(username: string): string {
   return username.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').slice(0, 48);
@@ -300,13 +324,22 @@ function sanitizeNotifications(raw: unknown): AccountNotification[] {
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Partial<AccountNotification>;
-    if (rec.kind !== 'asr_changed' && rec.kind !== 'translation_changed') continue;
+    if (!rec.kind || !VALID_NOTIFICATION_KINDS.has(rec.kind)) continue;
     if (typeof rec.id !== 'string' || !rec.id.trim()) continue;
-    if (typeof rec.engineId !== 'string' || !rec.engineId.trim()) continue;
+    if (
+      (rec.kind === 'asr_changed' || rec.kind === 'translation_changed') &&
+      (typeof rec.engineId !== 'string' || !rec.engineId.trim())
+    ) {
+      continue;
+    }
     clean.push({
       id: rec.id.slice(0, 64),
       kind: rec.kind,
-      engineId: rec.engineId.slice(0, 64),
+      engineId:
+        typeof rec.engineId === 'string' && rec.engineId.trim()
+          ? rec.engineId.slice(0, 64)
+          : undefined,
+      enabled: typeof rec.enabled === 'boolean' ? rec.enabled : undefined,
       updatedBy: typeof rec.updatedBy === 'string' ? rec.updatedBy.slice(0, 32) : 'ADMIN',
       createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
       read: Boolean(rec.read),
@@ -327,6 +360,17 @@ function sanitizeAvatarDataUrl(raw: unknown): string | undefined {
 
 export function toPublicUser(account: StoredAccountRecord): AppUser {
   const safeAvatar = sanitizeAvatarDataUrl(account.avatarDataUrl);
+  const canSeeAsr = account.role === 'admin' || Boolean(account.canChangeAsrEngine);
+  const canSeeTranslation = account.role === 'admin' || Boolean(account.canChangeTranslationEngine);
+  const notifications = sanitizeNotifications(account.notifications).map((notif) => {
+    if (notif.kind === 'asr_changed' && !canSeeAsr) {
+      return { ...notif, engineId: undefined };
+    }
+    if (notif.kind === 'translation_changed' && !canSeeTranslation) {
+      return { ...notif, engineId: undefined };
+    }
+    return notif;
+  });
   return {
     id: account.id,
     username: account.username,
@@ -344,7 +388,7 @@ export function toPublicUser(account: StoredAccountRecord): AppUser {
       account.role === 'admin'
         ? Boolean(getConfiguredAdminPassword() || account.passwordHash)
         : Boolean(account.passwordHash),
-    notifications: sanitizeNotifications(account.notifications),
+    notifications,
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
   };
@@ -641,10 +685,37 @@ export function bootstrapFirstRunAccounts(
   return { ok: true, user: toPublicUser(admin) };
 }
 
+export type SessionVerificationResult =
+  | { ok: true; user: AppUser; jti: string }
+  | { ok: false; reason: 'replaced' | 'expired' | 'invalid' };
+
+export function extractSessionTokenJti(token: string | null | undefined): string | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      jti?: string;
+    };
+    return typeof parsed.jti === 'string' && parsed.jti ? parsed.jti : null;
+  } catch {
+    return null;
+  }
+}
+
 export function issueSessionToken(account: StoredAccountRecord): string {
+  const jti = crypto.randomBytes(16).toString('hex');
+  // Single-device enforcement: invalidate any previous active session for this account
+  if (account.activeSessionJti && account.activeSessionJti !== jti) {
+    trackTokenInSet(revokedTokenIds, account.activeSessionJti);
+    trackTokenInSet(replacedTokenIds, account.activeSessionJti);
+  }
+  account.activeSessionJti = jti;
+  persistStoreToDisk();
+
   const payload = {
     sub: account.id,
-    jti: crypto.randomBytes(12).toString('hex'),
+    jti,
     iat: Date.now(),
     exp: Date.now() + TOKEN_TTL_MS,
   };
@@ -661,22 +732,32 @@ export function revokeSessionToken(token: string): void {
   if (parts.length !== 2) return;
   try {
     const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      sub?: string;
       jti?: string;
     };
     if (parsed.jti) {
-      revokedTokenIds.add(parsed.jti);
+      trackTokenInSet(revokedTokenIds, parsed.jti);
+      if (parsed.sub) {
+        const account = storeState.accounts[parsed.sub];
+        if (account && account.activeSessionJti === parsed.jti) {
+          account.activeSessionJti = undefined;
+          persistStoreToDisk();
+        }
+      }
     }
   } catch {
     // Ignore malformed token
   }
 }
 
-export function verifySessionToken(token: string | null | undefined): AppUser | null {
-  if (!token || typeof token !== 'string') return null;
+export function verifySessionTokenDetailed(
+  token: string | null | undefined
+): SessionVerificationResult {
+  if (!token || typeof token !== 'string') return { ok: false, reason: 'invalid' };
   const parts = token.trim().split('.');
-  if (parts.length !== 2) return null;
+  if (parts.length !== 2) return { ok: false, reason: 'invalid' };
   const [encoded, providedSig] = parts;
-  if (!encoded || !providedSig) return null;
+  if (!encoded || !providedSig) return { ok: false, reason: 'invalid' };
 
   const expectedSig = crypto
     .createHmac('sha256', SESSION_SIGNING_KEY)
@@ -684,7 +765,7 @@ export function verifySessionToken(token: string | null | undefined): AppUser | 
     .digest('base64url');
 
   if (!timingSafeCompareStrings(providedSig, expectedSig)) {
-    return null;
+    return { ok: false, reason: 'invalid' };
   }
 
   try {
@@ -693,16 +774,28 @@ export function verifySessionToken(token: string | null | undefined): AppUser | 
       jti?: string;
       exp?: number;
     };
-    if (!payload.sub || !payload.jti || !payload.exp) return null;
-    if (Date.now() > payload.exp) return null;
-    if (revokedTokenIds.has(payload.jti)) return null;
+    if (!payload.sub || !payload.jti || !payload.exp) return { ok: false, reason: 'invalid' };
+    if (replacedTokenIds.has(payload.jti)) return { ok: false, reason: 'replaced' };
+    if (Date.now() > payload.exp) return { ok: false, reason: 'expired' };
+    if (revokedTokenIds.has(payload.jti)) return { ok: false, reason: 'invalid' };
 
     const account = storeState.accounts[payload.sub];
-    if (!account || !account.active) return null;
-    return toPublicUser(account);
+    if (!account || !account.active) return { ok: false, reason: 'invalid' };
+
+    // Single-device enforcement: only the latest issued session jti is valid
+    if (account.activeSessionJti && account.activeSessionJti !== payload.jti) {
+      return { ok: false, reason: 'replaced' };
+    }
+
+    return { ok: true, user: toPublicUser(account), jti: payload.jti };
   } catch {
-    return null;
+    return { ok: false, reason: 'invalid' };
   }
+}
+
+export function verifySessionToken(token: string | null | undefined): AppUser | null {
+  const result = verifySessionTokenDetailed(token);
+  return result.ok ? result.user : null;
 }
 
 export function authenticateUser(
@@ -824,7 +917,8 @@ export function updateManagedUser(
     canUseOriginalTranslationMode?: boolean;
     active?: boolean;
     password?: string;
-  }
+  },
+  updatedBy?: string
 ): { ok: true; user: AppUser } | { ok: false; error: string; status: number } {
   const account = storeState.accounts[accountId];
   if (!account) {
@@ -839,6 +933,20 @@ export function updateManagedUser(
     };
   }
 
+  const now = new Date().toISOString();
+  const actorName = updatedBy?.trim() || getConfiguredAdminUsername();
+  const newNotifs: AccountNotification[] = [];
+  const pushNotif = (kind: AccountNotificationKind, enabled?: boolean) => {
+    newNotifs.push({
+      id: `notif-${kind}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      kind,
+      enabled,
+      updatedBy: actorName,
+      createdAt: now,
+      read: false,
+    });
+  };
+
   if (typeof updates.password === 'string' && updates.password.trim().length > 0) {
     const cleanPass = updates.password.trim();
     if (cleanPass.length < 6 || cleanPass.length > 128) {
@@ -849,27 +957,52 @@ export function updateManagedUser(
       };
     }
     account.passwordHash = hashPassword(cleanPass);
+    if (account.role !== 'admin') {
+      pushNotif('password_updated');
+    }
   }
 
   if (account.role !== 'admin') {
-    if (typeof updates.canUsePractice === 'boolean') {
+    if (
+      typeof updates.canUsePractice === 'boolean' &&
+      updates.canUsePractice !== account.canUsePractice
+    ) {
       account.canUsePractice = updates.canUsePractice;
+      pushNotif('permission_practice', account.canUsePractice);
     }
-    if (typeof updates.canChangeAsrEngine === 'boolean') {
+    if (
+      typeof updates.canChangeAsrEngine === 'boolean' &&
+      updates.canChangeAsrEngine !== account.canChangeAsrEngine
+    ) {
       account.canChangeAsrEngine = updates.canChangeAsrEngine;
+      pushNotif('permission_asr_engine', account.canChangeAsrEngine);
     }
-    if (typeof updates.canChangeTranslationEngine === 'boolean') {
+    if (
+      typeof updates.canChangeTranslationEngine === 'boolean' &&
+      updates.canChangeTranslationEngine !== account.canChangeTranslationEngine
+    ) {
       account.canChangeTranslationEngine = updates.canChangeTranslationEngine;
+      pushNotif('permission_translation_engine', account.canChangeTranslationEngine);
     }
-    if (typeof updates.canUseOriginalTranslationMode === 'boolean') {
+    if (
+      typeof updates.canUseOriginalTranslationMode === 'boolean' &&
+      updates.canUseOriginalTranslationMode !== account.canUseOriginalTranslationMode
+    ) {
       account.canUseOriginalTranslationMode = updates.canUseOriginalTranslationMode;
+      pushNotif('permission_original_translation', account.canUseOriginalTranslationMode);
     }
-    if (typeof updates.active === 'boolean') {
+    if (typeof updates.active === 'boolean' && updates.active !== account.active) {
       account.active = updates.active;
+      pushNotif('account_status_changed', account.active);
     }
   }
 
-  account.updatedAt = new Date().toISOString();
+  if (newNotifs.length > 0) {
+    const existingNotifs = sanitizeNotifications(account.notifications);
+    account.notifications = [...newNotifs, ...existingNotifs].slice(0, MAX_NOTIFICATIONS_PER_USER);
+  }
+
+  account.updatedAt = now;
   persistStoreToDisk();
   return { ok: true, user: toPublicUser(account) };
 }
@@ -1019,6 +1152,7 @@ export function importFromCloudSync(payload: {
           typeof acc.passwordHash === 'string' && acc.passwordHash.startsWith('scrypt:')
             ? acc.passwordHash
             : existing?.passwordHash ?? '',
+        activeSessionJti: existing?.activeSessionJti,
         notifications: existing?.notifications ?? [],
         createdAt: typeof acc.createdAt === 'string' && acc.createdAt ? acc.createdAt : existing?.createdAt ?? now,
         updatedAt: now,

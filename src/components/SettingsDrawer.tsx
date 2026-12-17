@@ -503,7 +503,8 @@ export function SettingsDrawer({
               </div>
             </section>
 
-            {/* 2. Translation & Transcription Engine Dropdowns */}
+            {/* 2. Translation & Transcription Engine Dropdowns — hidden completely unless user has permission */}
+            {(isAdmin || canChangeTranslationEngine || canChangeAsrEngine) && (
             <section className="py-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-zinc-500 dark:text-zinc-400">
@@ -517,8 +518,8 @@ export function SettingsDrawer({
               </div>
 
               <div className="mt-4 space-y-5">
-                {/* Translation Engine — independently gated */}
-                {canChangeTranslationEngine ? (
+                {/* Translation Engine — independently gated, hidden completely if not enabled */}
+                {canChangeTranslationEngine && (
                   <div>
                     <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
                       {t('settings.translationEngine')}
@@ -638,24 +639,10 @@ export function SettingsDrawer({
                     )}
                   </div>
                 </div>
-                ) : (
-                  <div className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3.5 py-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                        <Languages className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-                        <span className="truncate">
-                          {t('settings.translationEngine')}: {activeEngineOption.label}
-                        </span>
-                      </div>
-                      <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {t('settings.adminControlled')}
-                      </span>
-                    </div>
-                  </div>
                 )}
 
-                {/* Transcription Engine — independently gated */}
-                {canChangeAsrEngine ? (
+                {/* Transcription Engine — independently gated, hidden completely if not enabled */}
+                {canChangeAsrEngine && (
                   <div>
                     <label className="block text-sm font-medium text-zinc-900 dark:text-zinc-100">
                       {t('settings.transcriptionEngine')}
@@ -775,20 +762,6 @@ export function SettingsDrawer({
                       )}
                     </div>
                   </div>
-                ) : (
-                  <div className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3.5 py-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                        <AudioLines className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-                        <span className="truncate">
-                          {t('settings.transcriptionEngine')}: {activeAsrOption.label}
-                        </span>
-                      </div>
-                      <span className="shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {t('settings.adminControlled')}
-                      </span>
-                    </div>
-                  </div>
                 )}
 
                 {/* Admin-only Detailed Engine, Credits & Accuracy Guide */}
@@ -805,6 +778,7 @@ export function SettingsDrawer({
                 )}
               </div>
             </section>
+            )}
 
             {/* 3. Audio & Source Controls */}
             <section className="py-6">

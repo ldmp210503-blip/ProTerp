@@ -87,6 +87,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [onlineUserIds, setOnlineUserIds] = useState<string[] | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<'replaced' | null>(null);
 
   const isAdmin = currentUser?.role === 'admin';
   const canUsePractice = Boolean(isAdmin || currentUser?.canUsePractice);
@@ -301,6 +302,17 @@ export default function App() {
     setCurrentUser((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
   }, []);
 
+  const handleWsSessionRevokedRef = useRef<
+    (reason: 'signed_in_elsewhere' | 'account_disabled' | 'expired') => void
+  >(() => {});
+
+  const handleWsSessionRevoked = useCallback(
+    (reason: 'signed_in_elsewhere' | 'account_disabled' | 'expired') => {
+      handleWsSessionRevokedRef.current(reason);
+    },
+    []
+  );
+
   const translator = useLiveTranslator({
     authenticated: Boolean(currentUser),
     pair,
@@ -312,6 +324,7 @@ export default function App() {
     onGlobalEnginesUpdated: handleWsGlobalEnginesUpdated,
     onUserUpdated: handleWsUserUpdated,
     onPresenceUpdated: setOnlineUserIds,
+    onSessionRevoked: handleWsSessionRevoked,
   });
 
   const isScreenListening = translator.channels.screen.status === 'listening';
@@ -334,21 +347,40 @@ export default function App() {
     }
   }, [activeView, currentUser, fetchSharedGlossary, flushUsageReports]);
 
-  // Handle global 401 session expiry cleanly
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
+  const forceSignOutClient = useCallback(
+    (reason: 'replaced' | 'expired') => {
       translator.stopAll();
+      translator.clearTranscript();
+      setAuthToken(null);
       setSettingsOpen(false);
       setAccountOpen(false);
       setCurrentUser(null);
+      setGlobalEngines(null);
+      setOnlineUserIds(null);
+      lastGlobalEnginesTsRef.current = '';
       setActiveView('translator');
       setGlossary([]);
       setPendingGlossaryCount(0);
+      setSessionNotice(reason === 'replaced' ? 'replaced' : null);
+    },
+    [translator]
+  );
+
+  useEffect(() => {
+    handleWsSessionRevokedRef.current = (reason) => {
+      forceSignOutClient(reason === 'signed_in_elsewhere' ? 'replaced' : 'expired');
+    };
+  }, [forceSignOutClient]);
+
+  // Handle global 401 session expiry / single-device replacement cleanly
+  useEffect(() => {
+    setUnauthorizedHandler((reason) => {
+      forceSignOutClient(reason);
     });
     return () => {
       setUnauthorizedHandler(null);
     };
-  }, [translator]);
+  }, [forceSignOutClient]);
 
   // Auto-switch away from Krisp if KRISP_API_KEY is not configured
   useEffect(() => {
@@ -359,6 +391,7 @@ export default function App() {
 
   const handleAuthenticated = useCallback(
     (token: string, user: AppUser, initialGlobalEngines?: GlobalEngineSettings) => {
+      setSessionNotice(null);
       setAuthToken(token);
       setCurrentUser(user);
       setActiveView('translator');
@@ -630,7 +663,7 @@ export default function App() {
   }, []);
 
   if (!currentUser) {
-    return <LoginView onAuthenticated={handleAuthenticated} />;
+    return <LoginView onAuthenticated={handleAuthenticated} sessionNotice={sessionNotice} />;
   }
 
   const hasAnyEntries =
